@@ -26,8 +26,8 @@ export interface ClassCarModel {
 }
 
 /**
- * One uploaded scan per closed-wheel class. `hybrid` keeps the original 2026
- * open-wheel template, which the three formula classes share.
+ * One uploaded scan per class. `hybrid` keeps the original 2026 open-wheel
+ * template (car.glb) and `kart` is built procedurally, so neither appears here.
  */
 export const CLASS_CAR_MODELS: Partial<Record<CarClass, ClassCarModel>> = {
   v10: { file: 'v10_huracan.glb', yaw: 0 },

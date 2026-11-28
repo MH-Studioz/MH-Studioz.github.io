@@ -83,7 +83,7 @@ export class GarageUI {
     this.container.innerHTML = '';
 
     // 01 — class.
-    const carClass = section('01', 'RACE CLASS', '8 MODELS');
+    const carClass = section('01', 'RACE CLASS', `${CAR_CLASS_ORDER.length} MODELS`);
     const classGrid = document.createElement('div');
     classGrid.className = 'aero-grid';
     for (const value of CAR_CLASS_ORDER) {

@@ -714,6 +714,9 @@ export class CarVisual {
       steer.add(spin);
       let radius = 0;
       let lowest = Infinity;
+      let minX = 0;
+      let maxX = 0;
+      const wheelMat = this.modelMaterial('carbon');
       for (const mesh of meshes) {
         const geometry = mesh.geometry.clone();
         mesh.updateWorldMatrix(true, false);
@@ -723,12 +726,39 @@ export class CarVisual {
         for (let i = 0; i < position.count; i += 1) {
           radius = Math.max(radius, Math.hypot(position.getY(i), position.getZ(i)));
           lowest = Math.min(lowest, position.getY(i));
+          minX = Math.min(minX, position.getX(i));
+          maxX = Math.max(maxX, position.getX(i));
         }
-        const part = new THREE.Mesh(geometry, this.modelMaterial('carbon'));
+        const part = new THREE.Mesh(geometry, wheelMat);
         part.castShadow = true;
         part.receiveShadow = true;
         spin.add(part);
       }
+      // Scanned wheels carry tyre and rim in one mesh, so without this every
+      // class reads as four black blobs. A compound stripe on the outer sidewall
+      // shows the tyre it is running and recolours with `setCompound`. Only the
+      // outboard face: a ring on both sides reads as a hoop from most angles.
+      const ringRadius = Math.max(0.08, radius * 0.9);
+      const ringX = Math.max(Math.abs(minX), Math.abs(maxX)) * 0.96;
+      if (ringX > 0.02) {
+        const ringGeo = sharedGeometry(
+          `model-ring-${radius.toFixed(3)}`,
+          () => new THREE.TorusGeometry(ringRadius, Math.max(0.005, radius * 0.02), 8, 40),
+        );
+        const outboard = node.name.charAt(6) === 'l' ? -1 : 1;
+        const ring = new THREE.Mesh(ringGeo, this.compoundRingMaterial());
+        ring.rotation.y = Math.PI / 2;
+        ring.position.x = outboard * ringX;
+        spin.add(ring);
+      }
+      // Brake disc inside the rim, hot under braking like the procedural cars.
+      const discGeo = sharedGeometry(`model-disc-${radius.toFixed(3)}`, () => {
+        const geo = new THREE.CylinderGeometry(radius * 0.5, radius * 0.5, 0.022, 24);
+        geo.rotateZ(Math.PI / 2);
+        return geo;
+      });
+      const disc = new THREE.Mesh(discGeo, this.brakeDiscMaterial());
+      steer.add(disc);
       // The split nodes are not always centred on the axle, so a wheel could
       // hover above the road (the prototype's rear pair sat 8 cm clear). Drop
       // the rig until the lowest tread vertex touches y = 0 in car space.
