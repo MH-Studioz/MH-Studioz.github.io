@@ -41,8 +41,6 @@ const WHEEL_INERTIA = 1.6;
 /** Peak slip values of the tyre, radians and ratio. */
 const PEAK_SLIP_ANGLE = 0.115;
 const PEAK_SLIP_RATIO = 0.105;
-/** Centre-of-gravity height, metres. Sets how much weight the tyres move. */
-const CG_HEIGHT = 0.29;
 /**
  * Visible body attitude. The chassis leans by at most these angles, reached as
  * the smoothed acceleration approaches the reference value: 0.055 rad is 3.2°
@@ -283,6 +281,9 @@ export class RaceCar {
   private aeroState: AeroState = { cla: 0, cda: 0, drag: 0, downforce: 0, drsEffect: 0 };
   private gLatSmoothed = 0;
   private gLongSmoothed = 0;
+  /** Suspension-filtered load transfer, m/s². */
+  private transferAy = 0;
+  private transferAx = 0;
   private steerCommand = 0;
   private rigidWheels: WheelSim[] = [];
   /** Mean tyre friction available, refreshed every substep. */
@@ -407,6 +408,8 @@ export class RaceCar {
     this.yawRate = 0;
     this.bodyPitch = 0;
     this.bodyRoll = 0;
+    this.transferAy = 0;
+    this.transferAx = 0;
     this.gear = Math.min(
       this.spec.gearRatios.length,
       speed > 55 ? 5 : speed > 35 ? 4 : speed > 20 ? 3 : speed > 8 ? 2 : 1,
@@ -642,12 +645,15 @@ export class RaceCar {
     // ------- corner loads: springs plus weight transfer -------------------
     // A car with no load transfer has the same grip on all four corners, which
     // is why it cornered like it was on rails and then washed out all at once.
-    // 46% of the mass sits ahead of the axle line and the centre of gravity is
-    // 0.29 m up, which is what sets how hard the nose dives and the rear squats.
-    const ayTransfer = clamp(this.ay, -28, 28);
-    const axTransfer = clamp(this.ax, -55, 25);
-    const transferLat = (mass * ayTransfer * CG_HEIGHT) / spec.trackWidth;
-    const transferLong = (mass * axTransfer * CG_HEIGHT) / spec.wheelbase;
+    // The transfer takes a few tens of milliseconds to build as the springs and
+    // dampers take up the roll couple, so it is filtered rather than applied
+    // instantly, and it uses each car's real centre-of-gravity height instead
+    // of one height shared by a kart and a stock car.
+    const transferTime = 0.055;
+    this.transferAy += (clamp(this.ay, -60, 60) - this.transferAy) * Math.min(1, dt / transferTime);
+    this.transferAx += (clamp(this.ax, -70, 35) - this.transferAx) * Math.min(1, dt / transferTime);
+    const transferLat = (mass * this.transferAy * spec.cgHeight) / spec.trackWidth;
+    const transferLong = (mass * this.transferAx * spec.cgHeight) / spec.wheelbase;
 
     let totalFz = 0;
     for (let i = 0; i < 4; i++) {
@@ -703,13 +709,17 @@ export class RaceCar {
     // Drivetrain -----------------------------------------------------------
     const gearCount = spec.gearRatios.length;
     const wheelCircumference = 2 * Math.PI * spec.wheelRadius;
-    const wheelRpm = (speedAbs / wheelCircumference) * 60;
-    let rpmRaw = wheelRpm * (spec.gearRatios[this.gear - 1] * spec.finalDrive);
-    if (speedAbs < 2 && this.throttle > 0.05) rpmRaw = Math.max(spec.idleRpm + 900, spec.maxRpm * 0.38);
-    this.rpm = clamp(Math.max(spec.idleRpm, rpmRaw), spec.idleRpm, spec.maxRpm);
+    // The ratio the engine is currently turning through, before any shift below.
+    const rpmRatio = spec.gearRatios[this.gear - 1] * spec.finalDrive;
+    // An automatic shifts on road speed, but the engine is bolted to the driven
+    // wheels: wheelspin has to show on the rev counter, hit the limiter and pull
+    // power. Deriving RPM from road speed let a spinning rear keep full torque.
+    const roadRpm = ((speedAbs / wheelCircumference) * 60) * rpmRatio;
+    const drivenOmega = (this.rigidWheels[2].omega + this.rigidWheels[3].omega) / 2;
+    const drivenRpm = (Math.abs(drivenOmega) * 60 * rpmRatio) / (2 * Math.PI);
+    this.rpm = clamp(Math.max(spec.idleRpm, drivenRpm), spec.idleRpm, spec.maxRpm);
 
     const upshiftRpm = spec.maxRpm * 0.95;
-    const downshiftRpm = spec.maxRpm * 0.68;
     if (this.assists.gearbox === 'manual') {
       if (this.shiftCooldown <= 0) {
         if (this.input.shiftUp && this.gear < gearCount) {
@@ -720,17 +730,28 @@ export class RaceCar {
           this.shiftCooldown = 0.11;
         }
       }
-      if (this.gear > 1 && rpmRaw < spec.maxRpm * 0.32 && this.shiftCooldown <= 0) {
+      if (this.gear > 1 && roadRpm < spec.maxRpm * 0.32 && this.shiftCooldown <= 0) {
         this.gear--;
         this.shiftCooldown = 0.18;
       }
     } else if (this.shiftCooldown <= 0 && gearCount > 1) {
-      if (this.gear < gearCount && rpmRaw > upshiftRpm) {
+      // Upshift on road speed, or at the redline when the driven wheels are
+      // spinning faster than the car is travelling. Without the second test a
+      // spinning car could sit on the limiter in a gear whose road-speed
+      // upshift point it could never reach, with the torque cut to 35%.
+      const atLimiter = this.rpm > spec.maxRpm * 0.985;
+      if (this.gear < gearCount && (roadRpm > upshiftRpm || atLimiter)) {
         this.gear++;
         this.shiftCooldown = 0.09;
-      } else if (this.gear > 1 && rpmRaw < downshiftRpm) {
-        this.gear--;
-        this.shiftCooldown = 0.09;
+      } else if (this.gear > 1 && roadRpm < spec.maxRpm * 0.68) {
+        // Refuse a downshift that would put the engine over its rev limit. The
+        // stock car's tall 4-speed would otherwise drop from 2nd to 1st, have
+        // its driven wheels clamped by 1st's rev limit, and hunt there forever.
+        const lowerRatio = spec.gearRatios[this.gear - 2] / spec.gearRatios[this.gear - 1];
+        if (roadRpm * lowerRatio < spec.maxRpm * 0.96) {
+          this.gear--;
+          this.shiftCooldown = 0.09;
+        }
       }
     }
     if (speedAbs < 1.5) this.gear = 1;
@@ -760,6 +781,29 @@ export class RaceCar {
     const bias = this.config.setup.brakeBias / 100;
     const driven = [2, 3];
     const drivePerWheel = driveForce / driven.length;
+    // Clutch-type limited-slip differential: the rear wheels resist turning at
+    // different speeds, so the loaded wheel receives the torque the spinning
+    // one cannot use instead of both rears being driven independently. The
+    // setup's diff-on-throttle value sets the locking ratio.
+    const diffLock = clamp(0.15 + (this.config.setup.diffOnThrottle / 100) * 0.7, 0.15, 0.85);
+    const rearSlip = this.rigidWheels[2].omega - this.rigidWheels[3].omega;
+    const lsdTorque = clamp(75 * diffLock * rearSlip, -1000 * diffLock, 1000 * diffLock);
+    // Closed throttle drags the engine: at racing RPM this is a real braking
+    // force through the driveline, not the token 55 Nm the old model used.
+    const coastTorque =
+      this.throttle < 0.05 && !reversing
+        ? ((this.rpm / spec.maxRpm) * spec.torquePeak * 0.18 * gearRatio * 0.9) / driven.length
+        : 0;
+
+    // Ackermann geometry: the inside front wheel turns tighter than the outside
+    // one. Computed once per step rather than once per wheel.
+    const steerSign = Math.sign(this.steerAngle) || 1;
+    const turnRadius = spec.wheelbase / Math.tan(Math.abs(this.steerAngle));
+    const halfTrack = spec.trackWidth / 2;
+    const innerSteer = Math.atan(spec.wheelbase / Math.max(0.4, turnRadius - halfTrack)) * steerSign;
+    const outerSteer = Math.atan(spec.wheelbase / (turnRadius + halfTrack)) * steerSign;
+    const leftSteer = steerSign > 0 ? outerSteer : innerSteer;
+    const rightSteer = steerSign > 0 ? innerSteer : outerSteer;
 
     let sumFx = 0;
     let sumFy = 0;
@@ -772,8 +816,8 @@ export class RaceCar {
       // Velocity of the contact patch.
       const vpx = worldX + this.yawRate * rz;
       const vpz = worldZ - this.yawRate * rx;
-      // Wheel heading: the front wheels are steered.
-      const delta = wheel.front ? this.steerAngle : 0;
+      // Wheel heading: the front wheels are steered onto different lock angles.
+      const delta = wheel.front ? (wheel.localX < 0 ? leftSteer : rightSteer) : 0;
       const cosD = Math.cos(delta);
       const sinD = Math.sin(delta);
       const wfx = fxDir.x * cosD + rgDir.x * sinD;
@@ -788,14 +832,16 @@ export class RaceCar {
 
       const axleBrake = (wheel.front ? bias : 1 - bias) / 2;
       const brakeTorque = brakeTotal * axleBrake * wheel.radius;
-      const driveTorque = wheel.front ? 0 : drivePerWheel * wheel.radius;
-      const coastTorque = this.throttle < 0.05 ? (this.rpm / spec.maxRpm) * 55 * (wheel.front ? 0 : 1) : 0;
+      const driveTorque = wheel.front
+        ? 0
+        : drivePerWheel * wheel.radius + (i === 2 ? -lsdTorque : lsdTorque);
+      const coast = wheel.front ? 0 : coastTorque;
 
       if (!wheel.contact || load <= 1) {
         wheel.slipAngle = 0;
         wheel.lateralSlip = 0;
         wheel.slipRatio = 0;
-        wheel.omega += ((driveTorque - coastTorque) / WHEEL_INERTIA) * dt;
+        wheel.omega += ((driveTorque - coast) / WHEEL_INERTIA) * dt;
         continue;
       }
 
@@ -823,7 +869,7 @@ export class RaceCar {
 
       // Bullet's friction circle, applied per wheel and per step.
       const maxImpulse = load * mu * dt;
-      const clamped = clampFrictionCircle(fxTyre * dt, fyTyre * dt, maxImpulse, 0.85, 1);
+      const clamped = clampFrictionCircle(fxTyre * dt, fyTyre * dt, maxImpulse);
       fxTyre = clamped.forward / dt;
       fyTyre = clamped.side / dt;
 
@@ -832,7 +878,7 @@ export class RaceCar {
       const brakeTorqueSigned = brakeTorque * spinDirection;
       const nextOmega =
         wheel.omega +
-        ((driveTorque - coastTorque - brakeTorqueSigned - fxTyre * wheel.radius) / WHEEL_INERTIA) * dt;
+        ((driveTorque - coast - brakeTorqueSigned - fxTyre * wheel.radius) / WHEEL_INERTIA) * dt;
       if (brakeTorque > 0 && Math.sign(nextOmega) !== Math.sign(wheel.omega || spinDirection) && Math.abs(vLong) > 0.5) {
         wheel.omega = 0; // locked: the tyre is now sliding, not rolling
       } else if (brakeTorque <= 0 && this.throttle < 0.05 && Math.abs(vLong) < 1.5) {
@@ -902,12 +948,9 @@ export class RaceCar {
       this.vy *= 0.85;
       yawAccel = 0;
     } else {
-      const diff = (this.config.setup.diffOnThrottle - 50) / 50;
-      if (this.throttle > 0.2) yawAccel -= this.yawRate * (0.12 + diff * 0.4);
-      // Only aerodynamic yaw damping is left. The previous model damped up to
-      // 1.05 rad/s per second on top of the tyres, which fought every turn-in
-      // and made the car feel like it was towing a trailer: understeer on
-      // entry, then a snap once the tyres finally let go.
+      // Only aerodynamic yaw damping is left. On-throttle stability now comes
+      // from the limited-slip differential transferring real torque between the
+      // rear wheels, not from a synthetic yaw damper tied to the setup slider.
       this.yawRate *= 1 - dt * (0.05 + Math.min(0.1, speedAbs * 0.0012));
     }
 
