@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createGravelTexture, createGrassTexture } from '../garage/liveryTextures';
+import { inRangeWrap } from '../tracks/trackMath';
 import type { TrackData } from '../tracks/types';
 
 function mulberry32(seed: number): () => number {
@@ -22,8 +23,8 @@ type Palette = 'park' | 'desert' | 'urban' | 'forest';
 
 function paletteFor(track: TrackData): Palette {
   const key = `${track.id} ${track.name} ${track.location}`.toLowerCase();
-  if (/(vegas|bahrain|sakhir|jeddah|lusail|qatar|abu dhabi|yas marina|madrid)/.test(key)) return 'desert';
-  if (/(monaco|singapore|baku|miami|las vegas)/.test(key)) return 'urban';
+  if (/(vegas|bahrain|sakhir|jeddah|lusail|qatar|abu dhabi|yas marina)/.test(key)) return 'desert';
+  if (/(monaco|singapore|baku|miami|las vegas|madrid)/.test(key)) return 'urban';
   if (/(spa|zandvoort|austria|spielberg|nurburg|mugello|imola|portim)/.test(key)) return 'forest';
   return 'park';
 }
@@ -88,38 +89,134 @@ function makeCrowdTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
-  tex.repeat.set(3, 1);
+  // Short terrace segments are used now, so one crowd panel fills each one.
+  tex.repeat.set(1, 1);
   return tex;
 }
 
 function addGrandstands(group: THREE.Group, track: TrackData, crowd: THREE.CanvasTexture): void {
-  const mat = new THREE.MeshStandardMaterial({ map: crowd, roughness: 0.82, metalness: 0.03 });
-  const frame = new THREE.MeshStandardMaterial({ color: '#7d838c', roughness: 0.6, metalness: 0.35 });
-  const us = [0.012, 0.05, 0.1, 0.3, 0.7, 0.9];
-  us.forEach((u, index) => {
-    const sample = track.samples[Math.round(u * track.samples.length) % track.samples.length];
-    const side = index % 2 === 0 ? 1 : -1;
-    const stand = new THREE.Group();
-    const basis = new THREE.Matrix4().makeBasis(sample.right, sample.up, sample.tangent);
-    stand.quaternion.setFromRotationMatrix(basis);
-    stand.position.copy(sample.pos).addScaledVector(sample.right, side * (sample.width / 2 + 14));
-    const tiers = 5;
-    for (let t = 0; t < tiers; t++) {
-      const tier = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.0, 26), mat);
-      tier.position.set(side * t * 1.2, 0.6 + t * 0.85, 0);
-      tier.rotation.z = side * -0.12;
-      stand.add(tier);
+  const crowdMat = new THREE.MeshStandardMaterial({ map: crowd, roughness: 0.82, metalness: 0.03 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: '#7d838c', roughness: 0.6, metalness: 0.35 });
+  const samples = track.samples;
+  const n = samples.length;
+  const ds = track.length / n;
+  const tiers = 5;
+  // A stand is a run of short terraces, one at each sample, so it follows the
+  // wall through a bend. The old single 28 m plank was laid along one tangent,
+  // so on any curved section its ends cut straight across the barrier.
+  const segmentStep = Math.max(1, Math.round(3.2 / Math.max(0.4, ds)));
+  const segmentCount = 9;
+  const span = segmentCount * segmentStep;
+
+  const windowRadius = (start: number): number => {
+    let minR = Infinity;
+    for (let k = 0; k < span; k++) {
+      minR = Math.min(minR, samples[(start + k) % n].radius);
+      if (minR < 70) break;
     }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(8, 0.3, 28), frame);
-    roof.position.set(side * 3.2, 6.1, 0);
-    stand.add(roof);
-    for (const dz of [-12, 12]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.3, 6.2, 0.3), frame);
-      post.position.set(side * 6.2, 3.1, dz);
-      stand.add(post);
+    return minR;
+  };
+
+  // Reject a site whose stand would sit on top of another part of the lap.
+  const clearOfTrack = (start: number, side: 1 | -1): boolean => {
+    const middle = samples[(start + Math.floor(span / 2)) % n];
+    const cx = middle.pos.x + middle.right.x * side * (middle.barrier + 5);
+    const cz = middle.pos.z + middle.right.z * side * (middle.barrier + 5);
+    for (let i = 0; i < n; i++) {
+      if (((i - start + n) % n) < span + 8) continue;
+      const p = samples[i].pos;
+      if (Math.hypot(p.x - cx, p.z - cz) < 30) return false;
     }
-    group.add(stand);
-  });
+    return true;
+  };
+
+  // Six slots around the lap; each takes the straightest site inside it.
+  const sites: Array<{ start: number; side: 1 | -1 }> = [];
+  const bins = 6;
+  const scanStep = Math.max(1, Math.round(2.5 / Math.max(0.4, ds)));
+  for (let b = 0; b < bins; b++) {
+    const lo = Math.round((b / bins) * n);
+    const hi = Math.round(((b + 1) / bins) * n) - span;
+    let bestStart = -1;
+    let bestRadius = 0;
+    for (let i = lo; i <= hi; i += scanStep) {
+      const r = windowRadius(i);
+      if (r > bestRadius) {
+        bestRadius = r;
+        bestStart = i;
+      }
+    }
+    if (bestStart < 0 || bestRadius < 90) continue;
+
+    const middle = samples[(bestStart + Math.floor(span / 2)) % n];
+    // Grandstands go on the outside of a corner; on a straight, alternate.
+    let side: 1 | -1 = middle.turnSign !== 0 ? (middle.turnSign > 0 ? 1 : -1) : b % 2 === 0 ? 1 : -1;
+    // Never put a stand on the pit lane.
+    if (inRangeWrap(middle.u, track.pitEntryU, track.pitExitU) && side === track.pitSide) side = side === 1 ? -1 : 1;
+    if (!clearOfTrack(bestStart, side)) {
+      const flipped: 1 | -1 = side === 1 ? -1 : 1;
+      if (!clearOfTrack(bestStart, flipped)) continue;
+      side = flipped;
+    }
+    sites.push({ start: bestStart, side });
+  }
+
+  const tierGeo = new THREE.BoxGeometry(1.9, 1.05, 1);
+  const roofGeo = new THREE.BoxGeometry(7.4, 0.3, 1);
+  const postGeo = new THREE.BoxGeometry(0.32, 5.9, 0.32);
+  const tierMatrices: THREE.Matrix4[][] = Array.from({ length: tiers }, () => []);
+  const roofMatrices: THREE.Matrix4[] = [];
+  const postMatrices: THREE.Matrix4[] = [];
+  const dummy = new THREE.Object3D();
+
+  for (const { start, side } of sites) {
+    for (let k = 0; k < segmentCount; k++) {
+      const sample = samples[(start + k * segmentStep) % n];
+      const yaw = Math.atan2(sample.tangent.x, sample.tangent.z);
+      const length = Math.max(3.4, ds * segmentStep * 1.2);
+      // Front of the stand starts 1.6 m beyond the barrier and the first tier
+      // is another 0.05 m out from that, so nothing can reach the wall.
+      const inner = sample.barrier + 1.6;
+      for (let t = 0; t < tiers; t++) {
+        const lateral = inner + 1.0 + t * 1.15;
+        dummy.position.set(
+          sample.pos.x + sample.right.x * side * lateral,
+          sample.pos.y + 0.55 + t * 0.9,
+          sample.pos.z + sample.right.z * side * lateral,
+        );
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, length);
+        dummy.updateMatrix();
+        tierMatrices[t].push(dummy.matrix.clone());
+      }
+      const roofLateral = inner + 3.3;
+      dummy.position.set(
+        sample.pos.x + sample.right.x * side * roofLateral,
+        sample.pos.y + 5.9,
+        sample.pos.z + sample.right.z * side * roofLateral,
+      );
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(1, 1, length);
+      dummy.updateMatrix();
+      roofMatrices.push(dummy.matrix.clone());
+      if (k % 2 === 0 || k === segmentCount - 1) {
+        const postLateral = inner + 6.2;
+        dummy.position.set(
+          sample.pos.x + sample.right.x * side * postLateral,
+          sample.pos.y + 2.95,
+          sample.pos.z + sample.right.z * side * postLateral,
+        );
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        postMatrices.push(dummy.matrix.clone());
+      }
+    }
+  }
+
+  tierMatrices.forEach((matrices) => addInstanced(group, tierGeo, crowdMat, matrices));
+  addInstanced(group, roofGeo, frameMat, roofMatrices);
+  addInstanced(group, postGeo, frameMat, postMatrices);
 }
 
 function addInstanced(
@@ -223,7 +320,9 @@ function addScenery(group: THREE.Group, track: TrackData, palette: Palette): voi
   for (let i = 0; i < count; i++) {
     const sample = samples[Math.floor(rng() * samples.length)];
     const side = rng() < 0.5 ? -1 : 1;
-    const offset = 22 + rng() * 90;
+    // Keep the treeline behind the barriers and the grandstands, not in the
+    // run-off area where trunks used to poke through the walls.
+    const offset = sample.barrier + 10 + rng() * 86;
     const x = sample.pos.x + sample.right.x * side * offset;
     const z = sample.pos.z + sample.right.z * side * offset;
     if (Math.hypot(x - center.x, z - center.z) > size * 1.6) continue;
@@ -277,7 +376,7 @@ function addFloodlights(group: THREE.Group, track: TrackData): THREE.Group {
     const sample = track.samples[Math.round((i / count) * track.samples.length) % track.samples.length];
     const side = i % 2 === 0 ? 1 : -1;
     const pole = new THREE.Group();
-    const base = sample.pos.clone().addScaledVector(sample.right, side * (sample.width / 2 + 26));
+    const base = sample.pos.clone().addScaledVector(sample.right, side * (sample.barrier + 13));
     pole.position.set(base.x, 0, base.z);
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.4, 21, 8), poleMat);
     mast.position.y = 10.5;
@@ -297,7 +396,7 @@ function addFloodlights(group: THREE.Group, track: TrackData): THREE.Group {
     const sample = track.samples[Math.round((i / 6) * track.samples.length) % track.samples.length];
     const side = i % 2 === 0 ? 1 : -1;
     const spot = new THREE.SpotLight('#fff1cf', 900, 260, 0.55, 0.65, 1.2);
-    spot.position.copy(sample.pos).addScaledVector(sample.right, side * (sample.width / 2 + 24));
+    spot.position.copy(sample.pos).addScaledVector(sample.right, side * (sample.barrier + 12));
     spot.position.y = 22;
     spot.target.position.copy(sample.pos);
     spot.castShadow = false;

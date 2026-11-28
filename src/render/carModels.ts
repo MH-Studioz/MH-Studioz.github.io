@@ -8,6 +8,21 @@ export interface ClassCarModel {
   file: string;
   /** Extra yaw that turns this model's nose to +Z (the game's forward axis). */
   yaw: number;
+  /**
+   * Greenhouse band, as fractions of the class footprint. Scans that model their
+   * glass only as holes (or leave the interior as one painted shell) would
+   * otherwise show the livery running across the windows, so the paint shader
+   * tints everything inside this band except flat up-facing panels — the roof,
+   * bonnet and rear deck keep their paint while the glazing reads as dark glass.
+   */
+  glass?: {
+    yMin: number;
+    yMax: number;
+    zMin: number;
+    zMax: number;
+    /** How up-facing a panel must be to count as roof/bonnet and keep its paint. */
+    flat?: number;
+  };
 }
 
 /**
@@ -18,10 +33,24 @@ export const CLASS_CAR_MODELS: Partial<Record<CarClass, ClassCarModel>> = {
   v10: { file: 'v10_huracan.glb', yaw: 0 },
   junior: { file: 'junior_f4.glb', yaw: 0 },
   gt: { file: 'gt_mustang.glb', yaw: 0 },
-  prototype: { file: 'prototype_alpine.glb', yaw: 0 },
-  hypercar: { file: 'hypercar_kralz.glb', yaw: 0 },
+  prototype: {
+    file: 'prototype_alpine.glb',
+    yaw: 0,
+    // The prototype's canopy is barely raked, so its screen counts as glazing
+    // only with a looser flat threshold; the flat canopy top still stays paint.
+    glass: { yMin: 0.48, yMax: 0.98, zMin: 0.44, zMax: 0.64, flat: 0.92 },
+  },
+  hypercar: {
+    file: 'hypercar_kralz.glb',
+    yaw: 0,
+    glass: { yMin: 0.56, yMax: 0.96, zMin: 0.36, zMax: 0.68 },
+  },
   stock: { file: 'stock_nascar.glb', yaw: 0 },
-  rally: { file: 'rally_yaris.glb', yaw: 0 },
+  rally: {
+    file: 'rally_yaris.glb',
+    yaw: 0,
+    glass: { yMin: 0.6, yMax: 0.95, zMin: 0.1, zMax: 0.66 },
+  },
 };
 
 /**

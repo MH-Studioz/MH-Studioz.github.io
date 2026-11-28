@@ -125,7 +125,10 @@ export function createTyreSet(compound: CompoundId, ambient = 28): TyreState[] {
  * heavily loaded outside tyre gains less grip than its extra weight demands.
  */
 export function loadSensitivity(load: number): number {
-  return Math.max(0.82, Math.min(1.06, 1.06 - Math.max(0, load) / 90000));
+  // The old curve gave up only ~4% at 4 kN, which let all four tyres behave as
+  // if load transfer did not matter. Friction now falls faster with load, so
+  // the outside tyre gains less than the weight it is asked to carry.
+  return Math.max(0.8, Math.min(1.06, 1.06 - Math.max(0, load) / 50000));
 }
 
 export function updateTyreGrip(tyre: TyreState): void {

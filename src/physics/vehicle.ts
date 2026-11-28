@@ -169,6 +169,8 @@ interface WheelSim {
   /** Wheel angular speed, rad/s. */
   omega: number;
   slipAngle: number;
+  /** Relaxed lateral slip: the carcass takes a distance to build side force. */
+  lateralSlip: number;
   slipRatio: number;
   contact: boolean;
   groundY: number;
@@ -197,7 +199,15 @@ function slipCurve(s: number): number {
   const raw = Math.sin(C * Math.atan(x - E * (x - Math.atan(x))));
   const peakX = B;
   const peak = Math.sin(C * Math.atan(peakX - E * (peakX - Math.atan(peakX))));
-  return Math.max(0, raw / Math.max(1e-6, peak));
+  const normalized = Math.max(0, raw / Math.max(1e-6, peak));
+  // Past the peak a real tyre keeps shedding force. The bare curve still held
+  // ~90% of peak grip at three times peak slip, so a car sliding at any angle
+  // kept cornering as if nothing had happened. This falloff gives the slide a
+  // real cost and lets the front wash out when a corner is over-driven. It is
+  // clamped at 4x slip: a fully spinning or locked tyre still carries roughly
+  // 40% of peak force, and without that floor a standing start would never
+  // hook up because the wheel could spin up faster than the car moved.
+  return normalized * (s <= 1 ? 1 : Math.pow(Math.min(s, 4), -0.42));
 }
 
 /**
@@ -341,6 +351,7 @@ export class RaceCar {
       load: 0,
       omega: 0,
       slipAngle: 0,
+      lateralSlip: 0,
       slipRatio: 0,
       contact: true,
       groundY: 0,
@@ -410,6 +421,7 @@ export class RaceCar {
     for (const wheel of this.rigidWheels) {
       wheel.omega = speed / Math.max(0.05, wheel.radius);
       wheel.slipAngle = 0;
+      wheel.lateralSlip = 0;
       wheel.slipRatio = 0;
       wheel.load = 0;
     }
@@ -530,10 +542,13 @@ export class RaceCar {
     // applying full lock in a single physics step.
     const mechanicalSteer = (0.38 * this.spec.steerScale) / (1 + speedAbs * 0.045) + 0.05;
     const availableLat = this.muLat * (GRAVITY + this.aeroState.downforce / this.mass);
-    const slipAllowance = 0.09 * Math.min(1, 40 / Math.max(6, speedAbs));
-    const gripSteerLimit =
-      Math.atan((availableLat * this.spec.wheelbase) / Math.max(1, this.vx * this.vx)) + slipAllowance;
-    const maxSteer = Math.min(mechanicalSteer, Math.max(0.018, gripSteerLimit));
+    const gripSteerLimit = Math.atan((availableLat * this.spec.wheelbase) / Math.max(1, this.vx * this.vx));
+    // The lock must reach *past* the grip limit: asking for more than the front
+    // tyres can hold is what makes a car understeer. Clamping the wheel to the
+    // grip angle meant the front tyres could never exceed peak slip, so every
+    // corner could be taken flat with the wheel held at full lock. The ceiling
+    // still stops a keyboard from asking for many times peak slip at 300 km/h.
+    const maxSteer = Math.min(mechanicalSteer, Math.max(0.055, gripSteerLimit * 1.8 + 0.03));
     this.steerLimit = maxSteer;
     const steerRate = 5.4 - Math.min(2.2, speedAbs * 0.014);
     this.steerCommand = approach(this.steerCommand, this.input.steer, dt * steerRate);
@@ -613,8 +628,16 @@ export class RaceCar {
     }
     const frontGround = (this.rigidWheels[0].groundY + this.rigidWheels[1].groundY) / 2;
     const rearGround = (this.rigidWheels[2].groundY + this.rigidWheels[3].groundY) / 2;
+    const leftGround = (this.rigidWheels[0].groundY + this.rigidWheels[2].groundY) / 2;
+    const rightGround = (this.rigidWheels[1].groundY + this.rigidWheels[3].groundY) / 2;
     this.pos.y = (frontGround + rearGround) / 2;
     const bodyY = this.pos.y + bodyOffset;
+    // A rigid chassis sits parallel to the ground under it. Without these
+    // slopes the body stayed level while the road was banked or cross-sloped,
+    // so one side compressed to the bump stop and the other lifted off: near a
+    // barrier the car balanced on two tyres and the driven axle lost all load.
+    const rollSlope = clamp((rightGround - leftGround) / Math.max(0.8, spec.trackWidth), -0.5, 0.5);
+    const pitchSlope = clamp((frontGround - rearGround) / Math.max(1, spec.wheelbase), -0.5, 0.5);
 
     // ------- corner loads: springs plus weight transfer -------------------
     // A car with no load transfer has the same grip on all four corners, which
@@ -629,7 +652,8 @@ export class RaceCar {
     let totalFz = 0;
     for (let i = 0; i < 4; i++) {
       const wheel = this.rigidWheels[i];
-      const freeLength = bodyY - wheel.groundY - wheel.radius;
+      const perchY = bodyY + wheel.localX * rollSlope + wheel.localZ * pitchSlope;
+      const freeLength = perchY - wheel.groundY - wheel.radius;
       wheel.previousLength = wheel.length;
       let springLoad = 0;
       if (freeLength >= WHEEL_REST_LENGTH + WHEEL_TRAVEL) {
@@ -769,6 +793,7 @@ export class RaceCar {
 
       if (!wheel.contact || load <= 1) {
         wheel.slipAngle = 0;
+        wheel.lateralSlip = 0;
         wheel.slipRatio = 0;
         wheel.omega += ((driveTorque - coastTorque) / WHEEL_INERTIA) * dt;
         continue;
@@ -778,7 +803,14 @@ export class RaceCar {
       // tyre then reacts on the wheel and spins it down (or up) this step.
       wheel.slipRatio =
         (wheel.omega * wheel.radius - vLong) / Math.max(1.2, Math.abs(vLong));
-      wheel.slipAngle = Math.atan2(vLat, Math.max(0.6, Math.abs(vLong)));
+      // The carcass needs a little distance to build side force, so the slip
+      // the tyre reacts to lags the geometric slip by roughly a relaxation
+      // length over speed. This is what softens turn-in instead of the car
+      // snapping to peak force within one 120 Hz substep.
+      const measuredSlip = Math.atan2(vLat, Math.max(0.6, Math.abs(vLong)));
+      const relaxTime = Math.max(0.012, 0.55 / Math.max(4, Math.abs(vLong)));
+      wheel.lateralSlip += (measuredSlip - wheel.lateralSlip) * Math.min(1, dt / relaxTime);
+      wheel.slipAngle = wheel.lateralSlip;
 
       // Combined slip: one friction demand for both directions.
       const sx = wheel.slipRatio / PEAK_SLIP_RATIO;
@@ -808,6 +840,11 @@ export class RaceCar {
       } else {
         wheel.omega = nextOmega;
       }
+      // The rev limiter caps how fast a driven wheel can spin. Without this an
+      // unloaded wheel could reach tens of thousands of rad/s, because engine
+      // torque is scheduled from road speed rather than wheel speed.
+      const maxWheelOmega = (spec.maxRpm * Math.PI * 2) / 60 / Math.max(0.5, gearRatio);
+      wheel.omega = clamp(wheel.omega, -maxWheelOmega, maxWheelOmega);
 
       // Traction control and ABS work on wheel speed, exactly as the real
       // systems do: they stop the tyre exceeding its peak slip.
@@ -999,8 +1036,14 @@ export class RaceCar {
 
   private hitBarrier(lateral: number, sample: TrackSample, impactSpeed: number, limit: number, dt: number): void {
     const side = Math.sign(lateral) || 1;
-    this.pos.x = sample.pos.x + sample.right.x * side * limit;
-    this.pos.z = sample.pos.z + sample.right.z * side * limit;
+    // Correct only the lateral part of the position. Rebuilding it from the
+    // sample centre line threw away the distance travelled along the track, so
+    // a car held against a wall was snapped back to the same cross-section
+    // every step and could never slide along it or drive out.
+    const along =
+      (this.pos.x - sample.pos.x) * sample.tangent.x + (this.pos.z - sample.pos.z) * sample.tangent.z;
+    this.pos.x = sample.pos.x + sample.tangent.x * along + sample.right.x * side * limit;
+    this.pos.z = sample.pos.z + sample.tangent.z * along + sample.right.z * side * limit;
     this.pos.y = surfaceHeight(sample, side * limit);
     this.lateral = side * limit;
 

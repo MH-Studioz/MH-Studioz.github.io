@@ -104,11 +104,15 @@ function elevationAt(profile: ElevationPoint[], u: number): number {
 function baseElevation(id: string, u: number, profile?: ElevationPoint[]): number {
   if (profile && profile.length > 1) return elevationAt(profile, u);
   const seed = (hashString(id) % 1000) / 1000;
-  // Gentle natural roll for circuits without an authored profile.
+  // Gentle natural roll for circuits without an authored profile. The harmonics
+  // must be whole cycles per lap: fractional frequencies (1.7, 3.3, 5.9) do not
+  // return to their starting value at u = 1, which left a five-metre cliff
+  // across the start line that cars could not climb out of.
+  const tau = Math.PI * 2;
   return (
-    3.2 * Math.sin(u * Math.PI * 2 * 1.7 + seed * 6.28) +
-    1.7 * Math.sin(u * Math.PI * 2 * 3.3 + seed * 3.14) +
-    0.8 * Math.sin(u * Math.PI * 2 * 5.9 + seed * 1.57)
+    2.0 * Math.sin(u * tau + seed * tau) +
+    1.0 * Math.sin(u * tau * 2 + seed * tau * 0.5) +
+    0.45 * Math.sin(u * tau * 3 + seed * tau * 1.5)
   );
 }
 
@@ -259,7 +263,7 @@ function pitClearance(samples: TrackSample[], lane: Vector3[]): number {
  * onto the shared edge. Figure-of-eight bridges are skipped by height, so
  * Suzuka keeps its full width across the overpass.
  */
-function applyWidthTaper(samples: TrackSample[], baseWidth: number, ds: number, runOff: number): void {
+function applyWidthTaper(samples: TrackSample[], baseWidth: number, ds: number, runoff: number): void {
   const n = samples.length;
   const skip = Math.max(24, Math.round(170 / ds));
   const separation = new Float32Array(n);
@@ -292,7 +296,7 @@ function applyWidthTaper(samples: TrackSample[], baseWidth: number, ds: number, 
 
   for (let i = 0; i < n; i++) {
     const w = widths[i];
-    const open = w / 2 + TRACK_BARRIER_MARGIN * runOff;
+    const open = w / 2 + runoff;
     const shared = separation[i] < baseWidth + 5 ? Math.max(w / 2 + 0.25, separation[i] / 2 - 0.9) : open;
     samples[i].width = w;
     samples[i].barrier = Math.min(open, shared);
@@ -303,6 +307,7 @@ function applyWidthTaper(samples: TrackSample[], baseWidth: number, ds: number, 
 export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<typeof getTrackMeta>): TrackData {
   const meta = metaOverride ?? getTrackMeta(feature.id, feature.name);
   const width = meta.width ?? 13;
+  const runoff = meta.runoff ?? TRACK_BARRIER_MARGIN;
   const surface = meta.surface ?? 'asphalt';
   const projected = projectCoordinates(feature.coordinates);
   // A Catmull-Rom spline through the source polygon overshoots every corner:
@@ -520,7 +525,7 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
       up,
       u,
       width,
-      barrier: width / 2 + TRACK_BARRIER_MARGIN,
+      barrier: width / 2 + runoff,
       bankDeg,
       turnSign,
       curvature: smoothedK[i],
@@ -534,7 +539,7 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
 
   // Narrow any stretch that runs right beside another part of the lap and put
   // the barrier on the shared edge, so ribbons never overlap each other.
-  applyWidthTaper(samples, width, ds, surface === 'gravel' ? 1.85 : 1);
+  applyWidthTaper(samples, width, ds, surface === 'gravel' ? Math.max(runoff, 8) : runoff);
 
   const drsZones: DRSZone[] =
     surface === 'gravel'
@@ -584,6 +589,7 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
     length,
     surface,
     width,
+    runoff,
     night: Boolean(meta.night),
     samples,
     corners,

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { RacingLineMode } from '../physics/settings';
-import { inRangeWrap, TRACK_BARRIER_MARGIN } from '../tracks/trackMath';
+import { inRangeWrap } from '../tracks/trackMath';
 import type { TrackData, TrackSample } from '../tracks/types';
 import {
   createAsphaltTexture,
@@ -299,6 +299,10 @@ function addStartGantry(group: THREE.Group, track: TrackData): void {
 function addBrakingBoards(group: THREE.Group, track: TrackData): void {
   const ds = track.length / track.samples.length;
   const major = track.corners.filter((c) => c.radius < 190).slice(0, 7);
+  // Street circuits put the boards on the wall, not in a run-off area that does
+  // not exist; on a permanent circuit they stand on the gravel.
+  const offsetFor = (sample: TrackSample) =>
+    track.runoff < 4.5 ? sample.barrier + 1.0 : sample.width / 2 + 2.4;
   for (const corner of major) {
     for (const distance of [300, 200, 100]) {
       const back = Math.round(distance / ds);
@@ -306,7 +310,7 @@ function addBrakingBoards(group: THREE.Group, track: TrackData): void {
       const sample = track.samples[idx];
       const board = makeBoard(String(distance), distance === 100 ? '#e10600' : '#f8f8f8', distance === 100 ? '#ffffff' : '#0a0b0d');
       const side = corner.direction;
-      placeOnTrack(board, sample, side * (sample.width / 2 + 2.4), 0);
+      placeOnTrack(board, sample, side * offsetFor(sample), 0);
       board.scale.setScalar(distance === 100 ? 0.9 : 0.8);
       group.add(board);
     }
@@ -579,6 +583,11 @@ function buildTireWalls(track: TrackData): THREE.Group {
   for (const side of [-1, 1]) {
     for (let i = 0; i < n; i += 6) {
       const s = samples[i];
+      // A continuous three-high tyre wall around the whole lap looks like a kart
+      // track. Stack them at the corners, and leave street circuits to their
+      // concrete barriers.
+      if (track.runoff < 4.5) continue;
+      if (!s.kerb && s.radius > 240) continue;
       if (track.pitLane.length > 1 && side === track.pitSide && inRangeWrap(s.u, track.pitEntryU, track.pitExitU)) continue;
       const offset = side * (s.barrier + 0.4);
       const x = s.pos.x + s.right.x * offset;
@@ -731,20 +740,29 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   });
   group.add(buildRibbon(track, (s) => [-s.width / 2, s.width / 2], 0.01, asphalt, 7));
 
-  // Run-off aprons. The physics barrier now sits at the outside edge of this
-  // gravel, so there is no invisible wall three metres inside the run-off.
-  const runoffMat = new THREE.MeshStandardMaterial({
-    map: GRAVEL_TEXTURE,
-    color: track.night ? '#6b6d70' : '#c7bda9',
-    roughness: 0.99,
-  });
+  // Run-off aprons. The physics barrier sits on the outside edge of this
+  // surface, so there is no invisible wall short of the wall. Street circuits
+  // get tarmac right up to the barrier; permanent circuits get gravel.
+  const street = track.runoff < 4.5;
+  const runoffMat = street
+    ? new THREE.MeshStandardMaterial({
+        color: track.night ? '#3f4349' : '#4a4e55',
+        roughness: 0.96,
+        metalness: 0.02,
+      })
+    : new THREE.MeshStandardMaterial({
+        map: GRAVEL_TEXTURE,
+        color: track.night ? '#6b6d70' : '#c7bda9',
+        roughness: 0.99,
+      });
+  const apron = Math.max(1.4, track.runoff + 0.05);
   for (const side of [-1, 1]) {
     group.add(
       buildRibbon(
         track,
         (s) => {
           const edge = s.width / 2;
-          return side > 0 ? [edge, edge + 6.3] : [-edge - 6.3, -edge];
+          return side > 0 ? [edge, edge + apron] : [-edge - apron, -edge];
         },
         -0.005,
         runoffMat,

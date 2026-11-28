@@ -42,6 +42,10 @@ interface LiveryUniforms {
   uCarInv: { value: THREE.Matrix4 };
   uMin: { value: THREE.Vector3 };
   uSize: { value: THREE.Vector3 };
+  /** Greenhouse band (yMin, yMax, zMin, zMax) kept free of livery paint. */
+  uCabin: { value: THREE.Vector4 };
+  /** Up-facing threshold above which a panel is roof/bonnet and keeps paint. */
+  uCabinFlat: { value: number };
   uPrimary: { value: THREE.Color };
   uSecondary: { value: THREE.Color };
   uAccent: { value: THREE.Color };
@@ -122,6 +126,9 @@ function createLiveryUniforms(config: CarConfig): LiveryUniforms {
     uCarInv: { value: new THREE.Matrix4() },
     uMin: { value: new THREE.Vector3(-1, 0, -2.8) },
     uSize: { value: new THREE.Vector3(2, 1.3, 5.6) },
+    // zMin > zMax disables the band, so the procedural cars are unaffected.
+    uCabin: { value: new THREE.Vector4(0, 0, 1, 0) },
+    uCabinFlat: { value: 0.82 },
     uPrimary: { value: new THREE.Color(config.livery.primary) },
     uSecondary: { value: new THREE.Color(config.livery.secondary) },
     uAccent: { value: new THREE.Color(config.livery.accent) },
@@ -132,13 +139,17 @@ function createLiveryUniforms(config: CarConfig): LiveryUniforms {
 
 const LIVERY_VERTEX = `
 varying vec3 vLiveryPos;
+varying vec3 vLiveryNrm;
 uniform mat4 uCarInv;
 `;
 
 const LIVERY_FRAGMENT = `
 varying vec3 vLiveryPos;
+varying vec3 vLiveryNrm;
 uniform vec3 uMin;
 uniform vec3 uSize;
+uniform vec4 uCabin;
+uniform float uCabinFlat;
 uniform vec3 uPrimary;
 uniform vec3 uSecondary;
 uniform vec3 uAccent;
@@ -177,6 +188,16 @@ if (uPattern < 0.5) {
   livery = mix(livery, uAccent, (1.0 - smoothstep(0.018, 0.055, abs(px - 0.17))) * 0.9);
 }
 livery *= 1.0 - step(1.5, uFinish) * 0.36;
+// Keep the livery out of the glazing. Flat, up-facing panels inside the band
+// are roof and bonnet, so they stay painted; everything else reads as glass.
+// The band fades over a few centimetres so it does not leave a hard rectangle
+// across a flank or a quarter panel.
+float cabinY = smoothstep(uCabin.x - 0.025, uCabin.x + 0.025, py) * (1.0 - smoothstep(uCabin.y - 0.025, uCabin.y + 0.025, py));
+float cabinZ = smoothstep(uCabin.z - 0.025, uCabin.z + 0.025, pz) * (1.0 - smoothstep(uCabin.w - 0.025, uCabin.w + 0.025, pz));
+// The default 0.82 keeps roofs (their faces average 0.86+) painted while a
+// hatchback's heavily raked rear screen still counts as glazing.
+float horizontal = step(uCabinFlat, abs(normalize(vLiveryNrm).y));
+livery = mix(livery, vec3(0.014, 0.019, 0.026), cabinY * cabinZ * (1.0 - horizontal));
 diffuseColor.rgb = livery;
 `;
 
@@ -194,6 +215,8 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
     shader.uniforms.uCarInv = uniforms.uCarInv;
     shader.uniforms.uMin = uniforms.uMin;
     shader.uniforms.uSize = uniforms.uSize;
+    shader.uniforms.uCabin = uniforms.uCabin;
+    shader.uniforms.uCabinFlat = uniforms.uCabinFlat;
     shader.uniforms.uPrimary = uniforms.uPrimary;
     shader.uniforms.uSecondary = uniforms.uSecondary;
     shader.uniforms.uAccent = uniforms.uAccent;
@@ -203,7 +226,7 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
       .replace('#include <common>', `#include <common>\n${LIVERY_VERTEX}`)
       .replace(
         '#include <begin_vertex>',
-        `#include <begin_vertex>\nvLiveryPos = (uCarInv * modelMatrix * vec4(transformed, 1.0)).xyz;`,
+        `#include <begin_vertex>\nvLiveryPos = (uCarInv * modelMatrix * vec4(transformed, 1.0)).xyz;\nvLiveryNrm = objectNormal;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${LIVERY_FRAGMENT}`)
@@ -276,9 +299,13 @@ function modelRoleMaterial(key: string, base: THREE.MeshStandardMaterial): THREE
  *  languages and exporters. Anything unrecognised becomes bodywork. */
 function modelRoleForNode(name: string): ModelRole {
   const n = name.toLowerCase();
-  if (/window|glass|vitre|glace|windscreen|cristal|windshield/.test(n)) return 'glass';
-  if (/carbon|cabonne|kevlar/.test(n)) return 'carbon';
-  if (/rim|jant|llanta|chrome|chrom|metal|exhaust|echapp|brake|disc|disque/.test(n)) return 'metal';
+  if (/window|glass|vitre|glace|windscreen|cristal|windshield|pare.?brise|lunette|fenetre/.test(n)) return 'glass';
+  // Trim, underbody and cabin furniture read as carbon/black plastic. Without
+  // this the V10's `Black_*` parts and every interior picked up body paint.
+  if (/carbon|cabonne|kevlar|black|noir|schwarz|negro|plastic|plastique|interior|interieur|cockpit|seat|siege|dashboard/.test(n)) {
+    return 'carbon';
+  }
+  if (/rim|jant|llanta|chrome|chrom|metal|exhaust|echapp|brake|disc|disque|rotor|moyeu/.test(n)) return 'metal';
   if (/light|far|phare|lamp|headlight|taillight|badge|logo|stripe|decal|mirror|miroir/.test(n)) return 'accent';
   return 'body';
 }
@@ -447,7 +474,10 @@ export class CarVisual {
         baseY: wheel.pivot.position.y,
         offsetX: local.x,
         offsetZ: local.z,
-        scaleY: this.modelScale || 1,
+        // Uploaded scans keep their wheel rigs on the unscaled holder, so the
+        // pivot already speaks car-local metres; only the template path sits
+        // inside the scaled scene and needs the conversion.
+        scaleY: this.usingModel ? 1 : this.modelScale || 1,
       });
     }
   }
@@ -617,6 +647,10 @@ export class CarVisual {
       box = vertexBounds(holder);
       size = box.getSize(new THREE.Vector3());
     }
+    if (spec.glass) {
+      this.uniforms.uCabin.value.set(spec.glass.yMin, spec.glass.yMax, spec.glass.zMin, spec.glass.zMax);
+      this.uniforms.uCabinFlat.value = spec.glass.flat ?? 0.82;
+    }
     const classSpec = CAR_CLASSES[this.config.carClass];
     const targetLength = classSpec.collisionHalfLength * 2 * 1.02;
     const scale = targetLength / Math.max(size.z, 0.001);
@@ -679,6 +713,7 @@ export class CarVisual {
       const spin = new THREE.Group();
       steer.add(spin);
       let radius = 0;
+      let lowest = Infinity;
       for (const mesh of meshes) {
         const geometry = mesh.geometry.clone();
         mesh.updateWorldMatrix(true, false);
@@ -687,12 +722,17 @@ export class CarVisual {
         const position = geometry.getAttribute('position');
         for (let i = 0; i < position.count; i += 1) {
           radius = Math.max(radius, Math.hypot(position.getY(i), position.getZ(i)));
+          lowest = Math.min(lowest, position.getY(i));
         }
         const part = new THREE.Mesh(geometry, this.modelMaterial('carbon'));
         part.castShadow = true;
         part.receiveShadow = true;
         spin.add(part);
       }
+      // The split nodes are not always centred on the axle, so a wheel could
+      // hover above the road (the prototype's rear pair sat 8 cm clear). Drop
+      // the rig until the lowest tread vertex touches y = 0 in car space.
+      if (Number.isFinite(lowest)) steer.position.y = -lowest;
       holder.add(steer);
       radiusTotal += Math.max(0.1, radius);
       this.wheels.push({ pivot: steer, spin, front: node.name.endsWith('f'), axis: 'x', radius: Math.max(0.1, radius) });

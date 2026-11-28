@@ -40,6 +40,8 @@ export interface ElevationPoint {
 export interface TrackMeta {
   width?: number;
   surface?: TrackSurface;
+  /** Metres from the asphalt edge to the barrier. Street circuits hug the wall. */
+  runoff?: number;
   night?: boolean;
   overpass?: boolean;
   elevation?: ElevationPoint[];
@@ -120,6 +122,8 @@ export interface TrackData {
   /** Official length, metres. */
   length: number;
   width: number;
+  /** Distance from the asphalt edge to the barrier, metres. */
+  runoff: number;
   surface: TrackSurface;
   night: boolean;
   samples: TrackSample[];
