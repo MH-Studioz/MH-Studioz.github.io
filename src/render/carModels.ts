@@ -27,10 +27,10 @@ export interface ClassCarModel {
 
 /**
  * One uploaded scan per class. `hybrid` keeps the original 2026 open-wheel
- * template (car.glb) and `kart` is built procedurally, so neither appears here.
+ * template (car.glb); `v10` and `kart` are built procedurally, so they do not
+ * appear here.
  */
 export const CLASS_CAR_MODELS: Partial<Record<CarClass, ClassCarModel>> = {
-  v10: { file: 'v10_huracan.glb', yaw: 0 },
   junior: { file: 'junior_f4.glb', yaw: 0 },
   gt: { file: 'gt_mustang.glb', yaw: 0 },
   prototype: {

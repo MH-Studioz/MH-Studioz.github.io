@@ -1477,10 +1477,17 @@ export class CarVisual {
     const nose = new THREE.Mesh(new RoundedBoxGeometry(0.55, 0.16, 0.5, 3, 0.06), bodyMat);
     nose.position.set(0, 0.28, 0.85);
     root.add(nose);
-    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.44, 0.58, 0.44, 3, 0.1), accentMat);
-    seat.position.set(0, 0.53, -0.3);
-    seat.rotation.x = -0.12;
+    // A kart seat is a dark bucket, not a painted box: in the accent colour it
+    // read as a white fridge sitting on the pan.
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.46, 0.36, 3, 0.09), carbonMat);
+    seat.position.set(0, 0.44, -0.28);
+    seat.rotation.x = -0.16;
     root.add(seat);
+    // The driver: without one the kart looked parked and empty.
+    const torso = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.44, 0.26, 3, 0.07), carbonMat);
+    torso.position.set(0, 0.72, -0.24);
+    torso.rotation.x = -0.12;
+    root.add(torso);
     for (const side of [-1, 1]) {
       const pod = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.2, 0.82, 3, 0.05), bodyMat);
       pod.position.set(side * 0.44, 0.28, -0.06);
@@ -1525,7 +1532,7 @@ export class CarVisual {
     this.addWheelRig(root, true, 0.6, 0.74, 0.12, 0.14);
     this.addWheelRig(root, false, -0.62, -0.76, 0.17, 0.15);
     this.addWheelRig(root, false, 0.62, -0.76, 0.17, 0.15);
-    this.addHelmet(0, 0.74, -0.3);
+    this.addHelmet(0, 0.99, -0.26);
   }
 
   private buildPrototype(): void {
