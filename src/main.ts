@@ -120,6 +120,8 @@ async function bootApp(): Promise<void> {
   let garageReturn: 'home' | 'race' | 'timetrial' = 'home';
   let account: DriverAccount | null = currentAccount();
   let partyRaceActive = false;
+  /** Party grid: member count and the local member's index, consumed by RaceSession. */
+  let partyGrid: { size: number; index: number } | null = null;
 
   if (import.meta.env.DEV) {
     window.__apex = {
@@ -327,6 +329,8 @@ async function bootApp(): Promise<void> {
         mode: stage ? 'timetrial' : selection.mode,
         laps: stage ? 1 : selection.laps,
         aiCount: stage ? 0 : settings.aiCount,
+        partySize: selection.mode === 'party' ? partyGrid?.size : undefined,
+        partyIndex: selection.mode === 'party' ? partyGrid?.index : undefined,
         aiAggression: settings.aiAggression,
         aiMistakes: settings.aiMistakes,
         weather: settings.weather,
@@ -353,6 +357,10 @@ async function bootApp(): Promise<void> {
       livery: { ...race.car.livery },
       setup: { ...race.car.setup },
     };
+    // Every member gets a box of their own: both clients used to put themselves
+    // on the same grid slot, so the two cars spawned on top of each other.
+    const myIndex = Math.max(0, race.members.findIndex((m) => m.id === account?.id));
+    partyGrid = { size: Math.max(1, race.members.length), index: myIndex };
     partyRaceActive = true;
     try {
       await startRace(
@@ -364,16 +372,21 @@ async function bootApp(): Promise<void> {
         },
         car,
       );
-      if (session) {
-        for (const member of race.members) {
-          if (member.id === account?.id) continue;
-          session.addRemoteCar(member.id, car);
-        }
+      // `session` was narrowed to null by the guard above; the await has since
+      // replaced it with the live race.
+      const active = session as RaceSession | null;
+      if (active) {
+        race.members.forEach((member, slot) => {
+          if (member.id === account?.id) return;
+          active.addRemoteCar(member.id, car, slot);
+        });
       } else {
         partyRaceActive = false;
       }
+      partyGrid = null;
     } catch (err) {
       partyRaceActive = false;
+      partyGrid = null;
       console.error('[party] failed to start race', err);
     }
   };

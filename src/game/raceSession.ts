@@ -28,6 +28,9 @@ export interface RaceSessionOptions {
   mode: RaceMode;
   laps: number;
   aiCount?: number;
+  /** Party races: people on the grid, and which grid box is the local player's. */
+  partySize?: number;
+  partyIndex?: number;
   aiAggression?: AiAggression;
   aiMistakes?: boolean;
   weather?: 'dry' | 'wet';
@@ -174,9 +177,9 @@ export class RaceSession {
     return this.racers[this.playerIndex];
   }
 
-  /** Add a party member's lightweight car visual. */
-  addRemoteCar(id: string, config: CarConfig): void {
-    this.renderer.addRemoteCar(id, config);
+  /** Add a party member's lightweight car visual, parked in its own grid box. */
+  addRemoteCar(id: string, config: CarConfig, slot = -1): void {
+    this.renderer.addRemoteCar(id, config, slot);
   }
 
   /** Store the latest network pose; it is drawn on the next animation frame. */
@@ -364,10 +367,20 @@ export class RaceSession {
       this.renderer.createGhost(this.opts.playerConfig, this.opts.template);
       this.renderer.beginGhostLap();
     } else {
-      // Quick race: player starts from the middle of the grid.
+      // Quick race: player starts from the middle of the grid. A party race has
+      // one box per member in the front row, so the host and the guest never
+      // spawn in the same place; the AI field starts behind the party.
       const ai = this.racers.slice(1);
-      const order: Racer[] = [...ai.slice(0, 4), this.playerRacer, ...ai.slice(4)];
-      this.lineUpGrid(order);
+      const partySize =
+        this.opts.mode === 'party' ? clamp(Math.round(this.opts.partySize ?? 1), 1, 20) : 0;
+      if (partySize > 0) {
+        const mySlot = clamp(Math.round(this.opts.partyIndex ?? 0), 0, partySize - 1);
+        this.lineUpGrid([this.playerRacer], mySlot);
+        this.lineUpGrid(ai, partySize);
+      } else {
+        const order: Racer[] = [...ai.slice(0, 4), this.playerRacer, ...ai.slice(4)];
+        this.lineUpGrid(order);
+      }
       this.phase = 'countdown';
       this.countdown = 0;
       this.clock = 0;
@@ -450,8 +463,9 @@ export class RaceSession {
     p.prevU = p.car.u;
   }
 
-  private lineUpGrid(order: Racer[]): void {
-    order.forEach((racer, slot) => {
+  private lineUpGrid(order: Racer[], firstSlot = 0): void {
+    order.forEach((racer, index) => {
+      const slot = firstSlot + index;
       racer.gridSlot = slot;
       racer.car.resetSession(racer.config.livery.compound);
       racer.car.placeOnGrid(slot);
@@ -856,7 +870,37 @@ export class RaceSession {
       a.impactPulse = Math.max(a.impactPulse, Math.min(0.6, 0.1 + relativeSpeed / 90));
       b.impactPulse = Math.max(b.impactPulse, Math.min(0.6, 0.1 + relativeSpeed / 90));
     }
+    this.resolveRemoteContacts();
     for (const racer of this.racers) racer.car.refreshTrackPose();
+  }
+
+  /**
+   * Party cars arrive as poses, not simulations, so the local car used to drive
+   * straight through a guest (and the guest through us). Treat every received
+   * pose as a solid box and push our car out of it. Both clients run this on
+   * their own car, so a pair separates from both ends instead of ghosting.
+   */
+  private resolveRemoteContacts(): void {
+    if (this.remoteFrames.size === 0) return;
+    const car = this.playerRacer.car;
+    const body = {
+      halfLength: car.collisionHalfLength,
+      halfWidth: car.collisionHalfWidth,
+      centerOffset: car.collisionCenterZ,
+    };
+    for (const frame of this.remoteFrames.values()) {
+      const contact = carContact(
+        { x: car.pos.x, z: car.pos.z, heading: car.heading, ...body },
+        { x: frame.pos[0], z: frame.pos[2], heading: frame.heading, ...body },
+      );
+      if (!contact) continue;
+      const push = Math.min(contact.overlap, 1.2);
+      car.pos.x -= contact.nx * push;
+      car.pos.z -= contact.nz * push;
+      car.vx *= 0.985;
+      car.vy *= 0.94;
+      car.impactPulse = Math.max(car.impactPulse, 0.22);
+    }
   }
 
   private updateLapProgress(racer: Racer): void {

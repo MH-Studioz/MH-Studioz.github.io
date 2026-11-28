@@ -1536,6 +1536,31 @@ input[type="range"]::-moz-range-thumb {
   border-color: rgba(225, 6, 0, 0.4);
 }
 
+.tc-flag.diff-1 {
+  color: var(--green);
+  border-color: rgba(25, 224, 122, 0.4);
+}
+
+.tc-flag.diff-2 {
+  color: #9ee36b;
+  border-color: rgba(158, 227, 107, 0.4);
+}
+
+.tc-flag.diff-3 {
+  color: var(--yellow);
+  border-color: rgba(255, 212, 0, 0.35);
+}
+
+.tc-flag.diff-4 {
+  color: #ff9e45;
+  border-color: rgba(255, 158, 69, 0.4);
+}
+
+.tc-flag.diff-5 {
+  color: var(--red-soft);
+  border-color: rgba(225, 6, 0, 0.45);
+}
+
 /* ============================= HUD ============================= */
 #hud {
   position: absolute;

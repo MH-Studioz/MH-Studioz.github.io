@@ -45,7 +45,13 @@ export class CameraRig {
     this.shake = Math.min(1, this.shake + amount);
   }
 
-  update(dt: number, carPos: THREE.Vector3, heading: number, speed: number): void {
+  /**
+   * `clearBehind` is the distance to the nearest car directly behind, if any.
+   * The chase camera normally sits 7.4 m back, which is inside a car sitting on
+   * the grid row behind; it pulls in just enough to clear that car's nose and
+   * eases back out as the gap opens. With nobody behind it never moves.
+   */
+  update(dt: number, carPos: THREE.Vector3, heading: number, speed: number, clearBehind = Number.POSITIVE_INFINITY): void {
     const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
     const right = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading));
     const speedFov = 63 + Math.min(16, Math.abs(speed) * 0.18);
@@ -59,7 +65,8 @@ export class CameraRig {
     if (this.mode === 'chase') {
       const desired = new THREE.Vector3().copy(carPos);
       desired.add(new THREE.Vector3(0, 2.72, 0));
-      desired.addScaledVector(forward, -7.4);
+      const back = Math.min(7.4, Math.max(4.9, clearBehind - 3.2));
+      desired.addScaledVector(forward, -back);
       const follow = 1 - Math.exp(-dt * 5.4);
       this.pos.lerp(desired, follow);
       const lookTarget = new THREE.Vector3().copy(carPos);

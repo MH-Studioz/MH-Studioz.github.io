@@ -1,4 +1,5 @@
 import type { TrackCatalog, TrackFeature } from '../tracks/types';
+import { trackDifficulty } from '../tracks/difficulty';
 import { createTrackPreviewSvg } from '../tracks/geojsonLoader';
 import { getTrackMeta } from '../tracks/trackMetadata';
 
@@ -82,10 +83,17 @@ export class TrackLibrary {
         flags.push('<span class="tc-flag gravel">GRAVEL</span>');
         card.dataset.gravel = '1';
       }
-      if (isStreet(feature)) {
+      const street = isStreet(feature);
+      if (street) {
         flags.push('<span class="tc-flag">STREET</span>');
         card.dataset.street = '1';
       }
+      // How hard the lap is to drive cleanly, read off the circuit's own shape.
+      const difficulty = trackDifficulty(feature, street);
+      flags.push(
+        `<span class="tc-flag diff diff-${difficulty.level}">${difficulty.label} · L${difficulty.level}</span>`,
+      );
+      card.dataset.difficulty = String(difficulty.level);
       if (feature.opened < 1990) card.dataset.classic = '1';
 
       const map = document.createElement('div');

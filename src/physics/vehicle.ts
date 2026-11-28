@@ -152,6 +152,49 @@ function gridAnchor(track: TrackData): number {
   return u;
 }
 
+/** Lateral offset of each grid column from the centreline, metres. */
+export const GRID_LATERAL = 2.55;
+/** Longitudinal gap between grid rows, metres. */
+export const GRID_ROW_GAP = 8.4;
+
+/**
+ * Lap fraction and lateral offset of a grid slot. The painted boxes and the
+ * physics spawn both read this, so a car always starts inside its box.
+ */
+export function gridSlotPlacement(track: TrackData, slot: number): { u: number; lateral: number } {
+  const row = Math.floor(slot / 2);
+  const lateral = slot % 2 === 0 ? -GRID_LATERAL : GRID_LATERAL;
+  // Two cars per row, 8.4 m apart, with the right-hand car staggered slightly
+  // forward like a real grid box. The spacing scales with short circuits so
+  // karts and junior cars still fit behind the line.
+  const rowGap = Math.min(0.006, GRID_ROW_GAP / Math.max(1, track.length));
+  const stagger = slot % 2 === 1 ? rowGap * 0.16 : 0;
+  return { u: wrapU(gridAnchor(track) - row * rowGap - stagger), lateral };
+}
+
+/**
+ * Exact grid pose. `placeAt` snaps to the nearest track sample (5 m apart), so an
+ * 8.4 m row gap rounded to 5 or 10 m and the stagger vanished. The leftover
+ * distance is applied along the tangent, which keeps the spacing real.
+ */
+export function gridSlotPose(
+  track: TrackData,
+  slot: number,
+): { u: number; lateral: number; shift: number; pos: Vector3; heading: number } {
+  const { u, lateral } = gridSlotPlacement(track, slot);
+  const sample = sampleAtU(track, u);
+  let delta = u - sample.u;
+  if (delta > 0.5) delta -= 1;
+  if (delta < -0.5) delta += 1;
+  const shift = delta * track.length;
+  const heading = Math.atan2(sample.tangent.x, sample.tangent.z);
+  const pos = sample.pos.clone().addScaledVector(sample.right, lateral);
+  pos.x += Math.sin(heading) * shift;
+  pos.z += Math.cos(heading) * shift;
+  pos.y = surfaceHeight(sample, lateral);
+  return { u: wrapU(u), lateral, shift, pos, heading };
+}
+
 interface WheelSim {
   /** Connection point in the chassis frame: x = right, z = forward. */
   localX: number;
@@ -431,15 +474,11 @@ export class RaceCar {
   }
 
   placeOnGrid(slot: number): void {
-    const row = Math.floor(slot / 2);
-    const side = slot % 2 === 0 ? -2.55 : 2.55;
-    // Two cars per row, 8.4 m apart, with the right-hand car staggered
-    // slightly forward like a real grid box. The spacing scales with short
-    // circuits so karts and junior cars still fit behind the line.
-    const rowGap = Math.min(0.006, 8.4 / Math.max(1, this.track.length));
-    const stagger = slot % 2 === 1 ? rowGap * 0.16 : 0;
-    const u = wrapU(gridAnchor(this.track) - row * rowGap - stagger);
-    this.placeAt(u, side, 0);
+    const pose = gridSlotPose(this.track, slot);
+    this.placeAt(pose.u, pose.lateral, 0);
+    this.pos.copy(pose.pos);
+    this.heading = pose.heading;
+    this.u = pose.u;
     this.throttle = 0;
     this.brake = 0;
     this.input = { throttle: 0, brake: 0, steer: 0 };

@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { CarConfig } from '../garage/carConfig';
 import type { PartyCarFrame } from '../net/party';
 import type { RacingLineMode } from '../physics/settings';
-import type { RaceCar } from '../physics/vehicle';
+import { gridSlotPose, type RaceCar } from '../physics/vehicle';
+import { sampleAtU } from '../tracks/trackMath';
 import type { TrackData } from '../tracks/types';
 import { CameraRig, type CameraMode } from './cameraRig';
 import { CarVisual } from './carVisual';
@@ -40,6 +41,7 @@ export class RaceRenderer {
   private frameSamples = 0;
   private qualityTimer = 0;
   private qualityLow = false;
+  private qualityWarmup = 3.5;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -120,6 +122,10 @@ export class RaceRenderer {
 
     this.racingLineMode = 'corners';
     this.refreshRacingLine();
+    // Size the drawing buffer now: without this the canvas rendered at three.js's
+    // default 300x150 and was upscaled to the window, which is why the picture
+    // stayed soft until a resize event (full screen and back) fixed it.
+    this.resize();
   }
 
   setRacingLine(mode: RacingLineMode): void {
@@ -184,7 +190,7 @@ export class RaceRenderer {
     }
     const player = cars[playerIndex];
     if (player) {
-      this.rig.update(dt, player.pos, player.heading, player.speed);
+      this.rig.update(dt, player.pos, player.heading, player.speed, this.clearanceBehind(player, cars, playerIndex));
       this.rig.addShake(player.impactPulse * 0.5);
       if (this.rain) {
         // Keep the rain volume around the car and let it fall.
@@ -198,15 +204,45 @@ export class RaceRenderer {
   }
 
   /** A lightweight visual for another party member. Its pose comes from the network. */
-  addRemoteCar(id: string, config: CarConfig): void {
+  addRemoteCar(id: string, config: CarConfig, slot = -1): void {
     if (this.remoteVisuals.has(id)) return;
     const visual = new CarVisual(config, null, true);
     visual.group.userData.remoteId = id;
     visual.group.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = false;
     });
+    // Sit the guest in their own grid box before the first network frame lands:
+    // an unplaced visual used to appear on the host's pole box.
+    if (slot >= 0) {
+      const pose = gridSlotPose(this.track, slot);
+      const sample = sampleAtU(this.track, pose.u);
+      visual.group.position.copy(pose.pos);
+      visual.group.quaternion.setFromRotationMatrix(
+        new THREE.Matrix4().makeBasis(sample.right, sample.up, sample.tangent),
+      );
+    }
     this.scene.add(visual.group);
     this.remoteVisuals.set(id, visual);
+  }
+
+  /** Distance to the closest car directly behind, or Infinity. */
+  private clearanceBehind(player: RaceCar, cars: RaceCar[], playerIndex: number): number {
+    const fx = Math.sin(player.heading);
+    const fz = Math.cos(player.heading);
+    const rx = Math.cos(player.heading);
+    const rz = -Math.sin(player.heading);
+    let best = Number.POSITIVE_INFINITY;
+    const check = (x: number, z: number): void => {
+      const dx = x - player.pos.x;
+      const dz = z - player.pos.z;
+      const behind = -(dx * fx + dz * fz);
+      if (behind < 1.5 || behind > 11) return;
+      if (Math.abs(dx * rx + dz * rz) > 2.9) return;
+      best = Math.min(best, behind);
+    };
+    for (let i = 0; i < cars.length; i++) if (i !== playerIndex) check(cars[i].pos.x, cars[i].pos.z);
+    for (const visual of this.remoteVisuals.values()) check(visual.group.position.x, visual.group.position.z);
+    return best;
   }
 
   updateRemoteCar(id: string, frame: PartyCarFrame, dt: number): void {
@@ -229,8 +265,24 @@ export class RaceRenderer {
     this.remoteVisuals.delete(id);
   }
 
-  /** Drop render resolution after a sustained slow patch, then recover. */
+  /**
+   * Drop render resolution after a sustained slow patch, then recover.
+   *
+   * The old recovery threshold was 16.5 ms, which a vsync-locked 60 Hz display
+   * can never reach (its frame is 16.7 ms), so one slow patch — the first shader
+   * compile was enough — pinned the pixel ratio at 1 for the whole session and
+   * only a resize changed it. That is the "full-screen and back" fix people
+   * were doing. Hitches over 60 ms are tab stalls, not slow rendering, and the
+   * opening seconds are a warm-up: neither may degrade the image.
+   */
   private adaptQuality(dt: number): void {
+    this.qualityWarmup = Math.max(0, this.qualityWarmup - dt);
+    if (dt > 0.06 || this.qualityWarmup > 0) {
+      this.frameTime = 0;
+      this.frameSamples = 0;
+      this.qualityTimer = 0;
+      return;
+    }
     this.frameTime += dt;
     this.frameSamples++;
     this.qualityTimer += dt;
@@ -240,10 +292,10 @@ export class RaceRenderer {
     this.frameTime = 0;
     this.frameSamples = 0;
     const native = Math.min(window.devicePixelRatio || 1, 1.35);
-    if (avg > 0.024 && !this.qualityLow) {
+    if (avg > 0.026 && !this.qualityLow) {
       this.qualityLow = true;
       this.renderer.setPixelRatio(1);
-    } else if (avg < 0.0165 && this.qualityLow) {
+    } else if (avg < 0.019 && this.qualityLow) {
       this.qualityLow = false;
       this.renderer.setPixelRatio(native);
     }

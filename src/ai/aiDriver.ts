@@ -333,7 +333,12 @@ export class AIDriver {
       const otherOffset = closing.lateral;
       const side = otherOffset > 0 ? -1 : 1;
       avoidTarget = side * clamp(0.55 + this.aggression * 0.35, 0.4, 1);
-      if (closest < 12) trafficBrake = 0.45;
+      // Brake for the car ahead only when actually closing on it. On the grid
+      // every car sits 8.4 m behind another, so proximity alone had the whole
+      // field braking the moment it passed 9 km/h and the race never started
+      // (worst on the heavy classes, which could not out-accelerate the cycle).
+      const closingSpeed = car.speed - closing.speed;
+      if (closest < 12 && closingSpeed > 1.5) trafficBrake = 0.45;
       if (this.launchTimer > 0 && closest < 18) {
         avoidTarget = (closing.lateral > car.lateral ? -1 : 1) * 0.6;
       }

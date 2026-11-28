@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { RacingLineMode } from '../physics/settings';
-import { inRangeWrap } from '../tracks/trackMath';
+import { gridSlotPose } from '../physics/vehicle';
+import { inRangeWrap, sampleAtU } from '../tracks/trackMath';
 import type { TrackData, TrackSample } from '../tracks/types';
 import {
   createAsphaltTexture,
@@ -604,13 +605,18 @@ function buildTireWalls(track: TrackData): THREE.Group {
       }
     }
   }
+  // Street circuits skip every tyre stack (their concrete walls do the job), so
+  // there is nothing to instance. Without this guard `instanceColor` is null and
+  // setting needsUpdate threw, which stopped every Monaco/Singapore race from
+  // starting at all.
+  if (matrices.length === 0) return group;
   const instanced = new THREE.InstancedMesh(geo, mat, matrices.length);
   for (let i = 0; i < matrices.length; i++) {
     instanced.setMatrixAt(i, matrices[i]);
     instanced.setColorAt(i, colors[i]);
   }
   instanced.instanceMatrix.needsUpdate = true;
-  instanced.instanceColor!.needsUpdate = true;
+  if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
   instanced.castShadow = false;
   instanced.receiveShadow = true;
   group.add(instanced);
@@ -695,37 +701,37 @@ function buildRubberLine(track: TrackData): THREE.Mesh {
 
 function addStartGrid(group: THREE.Group, track: TrackData): void {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 512;
+  canvas.width = 128;
+  canvas.height = 256;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  ctx.clearRect(0, 0, 256, 512);
-  ctx.strokeStyle = 'rgba(245,245,245,0.85)';
-  ctx.lineWidth = 5;
-  for (let row = 0; row < 6; row++) {
-    for (const col of [0, 1]) {
-      const x = 32 + col * 110;
-      const y = 22 + row * 78;
-      ctx.strokeRect(x, y, 84, 58);
-      ctx.fillStyle = 'rgba(245,245,245,0.7)';
-      ctx.fillRect(x + 10, y + 44, 64, 4);
-    }
-  }
-  ctx.fillStyle = 'rgba(245,245,245,0.9)';
-  ctx.fillRect(16, 2, 224, 8);
+  ctx.clearRect(0, 0, 128, 256);
+  ctx.strokeStyle = 'rgba(245,245,245,0.80)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(8, 8, 112, 240);
+  ctx.fillStyle = 'rgba(245,245,245,0.70)';
+  ctx.fillRect(22, 214, 84, 6);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const grid = new THREE.Mesh(
-    new THREE.PlaneGeometry(track.width * 0.92, 50),
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.9, depthWrite: false }),
-  );
-  grid.rotation.x = -Math.PI / 2;
-  grid.position.set(0, 0.03, -24);
-  const sample = track.samples[Math.round(0.986 * track.samples.length) % track.samples.length];
-  const holder = new THREE.Group();
-  placeOnTrack(holder, sample, 0, 0);
-  holder.add(grid);
-  group.add(holder);
+  const geo = new THREE.PlaneGeometry(2.7, 5.2);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.9, depthWrite: false });
+  // One box per grid slot, from the same placement the cars spawn on. The old
+  // single 50 m decal started at a fixed 0.986 and ran straight, so half the
+  // field sat ahead of its box and the boxes curled off the road on banked and
+  // curved starts.
+  for (let slot = 0; slot < 20; slot++) {
+    const pose = gridSlotPose(track, slot);
+    const sample = sampleAtU(track, pose.u);
+    const holder = new THREE.Group();
+    placeOnTrack(holder, sample, pose.lateral, 0);
+    // Same sub-sample correction the car gets, or the box sits up to 2.5 m off.
+    holder.position.addScaledVector(sample.tangent, pose.shift);
+    const box = new THREE.Mesh(geo, mat);
+    box.rotation.x = -Math.PI / 2;
+    box.position.y = 0.03;
+    holder.add(box);
+    group.add(holder);
+  }
 }
 
 export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
