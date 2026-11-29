@@ -167,15 +167,13 @@ float py = lp.y;
 float pz = lp.z;
 vec3 livery = uPrimary;
 if (uPattern < 0.5) {
-  // A narrow, 30% accent stripe: at 70% the near-white accent crossed the
-  // scanned cars' panel breaks as big pale patches along the flank and nose.
-  float stripe = 1.0 - smoothstep(0.045, 0.1, abs(px - 0.62));
-  livery = mix(livery, uAccent, stripe * 0.3);
+  // A narrow, 14% accent stripe. At 30% the near-white accent still turned
+  // the rally's broad bonnet and front clip into one pale sheet in daylight;
+  // the stripe now fades out before the nose so the bumper stays body colour.
+  float stripe = 1.0 - smoothstep(0.03, 0.065, abs(px - 0.62));
+  stripe *= 1.0 - smoothstep(0.78, 0.92, pz);
+  livery = mix(livery, uAccent, stripe * 0.14);
   livery = mix(livery, uSecondary, smoothstep(0.42, 0.0, py) * 0.55);
-  // A hint of accent across the nose, not a cap: at 0.55 the stock's broad
-  // front clip read as a bare white patch in daylight.
-  float noseBand = smoothstep(0.88, 0.94, pz) * (1.0 - smoothstep(0.94, 0.99, pz));
-  livery = mix(livery, uAccent, noseBand * 0.16);
 } else if (uPattern < 1.5) {
   livery = mix(uPrimary, uSecondary, (1.0 - smoothstep(0.12, 0.82, pz)) * 0.88);
   livery = mix(livery, uAccent, smoothstep(0.88, 1.0, py) * 0.55);
@@ -239,7 +237,7 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
       .replace('#include <common>', `#include <common>\n${LIVERY_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${LIVERY_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'apex-gp-livery-v5';
+  mat.customProgramCacheKey = () => 'apex-gp-livery-v6';
   return mat;
 }
 
@@ -716,14 +714,41 @@ export class CarVisual {
     const bodyHeight = box.max.y - box.min.y;
     const bodyWidth = box.max.x - box.min.x;
     const bodyLength = box.max.z - box.min.z;
-    const liner = new THREE.Mesh(
-      new THREE.BoxGeometry(bodyWidth * 0.72, bodyHeight * 0.5, bodyLength * 0.68),
-      sharedMaterial('cockpit-liner', '#05070a', 0.95, 0.02),
-    );
-    liner.position.set(0, box.min.y + bodyHeight * 0.44, (box.min.z + box.max.z) / 2);
-    liner.castShadow = false;
-    liner.receiveShadow = true;
-    holder.add(liner);
+    const linerMaterial = sharedMaterial('cockpit-liner', '#0a0e14', 0.82, 0.06);
+    if (this.config.carClass === 'junior') {
+      // The junior's whole sidepod is an opening with no inner skin, and its
+      // cockpit is open. A full-width box showed its flat top as a black deck
+      // across the car. A low central tub plus one inner wall per sidepod
+      // fills the holes at their own depth, so the side view reads as a
+      // cockpit and sidepod interior instead of a slab laid over the body.
+      const tub = new THREE.Mesh(
+        new RoundedBoxGeometry(bodyWidth * 0.44, bodyHeight * 0.22, bodyLength * 0.46, 4, 0.06),
+        linerMaterial,
+      );
+      tub.position.set(0, box.min.y + bodyHeight * 0.34, (box.min.z + box.max.z) / 2 - bodyLength * 0.02);
+      tub.castShadow = false;
+      tub.receiveShadow = true;
+      holder.add(tub);
+      for (const side of [-1, 1]) {
+        const wall = new THREE.Mesh(
+          new RoundedBoxGeometry(bodyWidth * 0.11, bodyHeight * 0.44, bodyLength * 0.52, 4, 0.05),
+          linerMaterial,
+        );
+        wall.position.set(side * bodyWidth * 0.31, box.min.y + bodyHeight * 0.42, (box.min.z + box.max.z) / 2);
+        wall.castShadow = false;
+        wall.receiveShadow = true;
+        holder.add(wall);
+      }
+    } else {
+      const liner = new THREE.Mesh(
+        new THREE.BoxGeometry(bodyWidth * 0.72, bodyHeight * 0.5, bodyLength * 0.68),
+        linerMaterial,
+      );
+      liner.position.set(0, box.min.y + bodyHeight * 0.44, (box.min.z + box.max.z) / 2);
+      liner.castShadow = false;
+      liner.receiveShadow = true;
+      holder.add(liner);
+    }
 
     this.modelScale = scale;
     this.modelRoot = holder;

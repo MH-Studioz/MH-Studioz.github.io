@@ -467,6 +467,7 @@ export class RaceSession {
     order.forEach((racer, index) => {
       const slot = firstSlot + index;
       racer.gridSlot = slot;
+      racer.ai?.reset();
       racer.car.resetSession(racer.config.livery.compound);
       racer.car.placeOnGrid(slot);
       racer.car.pitCompound = racer.config.livery.compound;
@@ -812,7 +813,7 @@ export class RaceSession {
     // One pass only pushes the shallowest pair clear; in a three-car scrum that
     // left up to ~0.4 m of visible interpenetration, so relax the pairs a few
     // times per substep. Three passes converge without overshooting.
-    const touches: Array<[RaceCar, RaceCar, number]> = [];
+    const touches: Array<[RaceCar, RaceCar, number, number, number]> = [];
     for (let pass = 0; pass < 3; pass++) {
       let anyContact = false;
       for (let i = 0; i < this.racers.length; i++) {
@@ -848,25 +849,42 @@ export class RaceSession {
           b.pos.z += contact.nz * push;
           if (pass === 0) {
             const relativeSpeed = Math.abs(a.vx - b.vx) + Math.abs(a.vy - b.vy) * 0.5;
-            touches.push([a, b, relativeSpeed]);
+            touches.push([a, b, relativeSpeed, contact.nx, contact.nz]);
           }
         }
       }
       if (!anyContact) break;
     }
 
-    for (const [a, b, relativeSpeed] of touches) {
-      // Contact scrub, not a hard stop: preserve momentum so a light rub
-      // does not turn into a multi-frame jitter or a sudden spin.
-      // Position correction does the real work. A heavy per-substep speed
-      // scrub made a tight start pack crawl at 0 km/h forever.
-      const scrub = 0.992 - Math.min(0.006, relativeSpeed / 500);
-      a.vx *= scrub;
-      b.vx *= scrub;
-      a.vy *= 0.985;
-      b.vy *= 0.985;
-      a.yawRate *= 0.985;
-      b.yawRate *= 0.985;
+    for (const [a, b, relativeSpeed, nx, nz] of touches) {
+      // Cancel the closing velocity along the contact normal, not each car's
+      // absolute speed. Scrubbing both cars' vx by 0.8% every 120 Hz substep
+      // removed 62% of a shared launch speed per second: a tight start pack
+      // pushed into itself and locked at walking pace even at full throttle,
+      // while the unopposed polesitter escaped. Equal and opposite impulses
+      // let a queue of cars roll and feed force forward.
+      const aWorldX = Math.sin(a.heading) * a.vx + Math.cos(a.heading) * a.vy;
+      const aWorldZ = Math.cos(a.heading) * a.vx - Math.sin(a.heading) * a.vy;
+      const bWorldX = Math.sin(b.heading) * b.vx + Math.cos(b.heading) * b.vy;
+      const bWorldZ = Math.cos(b.heading) * b.vx - Math.sin(b.heading) * b.vy;
+      const closing = (bWorldX - aWorldX) * nx + (bWorldZ - aWorldZ) * nz;
+      if (closing < 0) {
+        // Cap the impulse, and cap a side-swipe harder than a rear-end bump: a
+        // shallow side contact used to turn a 60 m/s closing speed into a car
+        // launched clean over the barrier.
+        const forwardness = Math.abs(nx * Math.sin(a.heading) + nz * Math.cos(a.heading));
+        const impulse = Math.min(2.5 + 3.5 * forwardness, -closing * 0.48);
+        a.vx -= impulse * (Math.sin(a.heading) * nx + Math.cos(a.heading) * nz);
+        a.vy -= impulse * (Math.cos(a.heading) * nx - Math.sin(a.heading) * nz);
+        b.vx += impulse * (Math.sin(b.heading) * nx + Math.cos(b.heading) * nz);
+        b.vy += impulse * (Math.cos(b.heading) * nx - Math.sin(b.heading) * nz);
+      }
+      // A little lateral scrub stops a glancing rub from jittering forever,
+      // but it no longer touches the forward component.
+      a.vy *= 0.995;
+      b.vy *= 0.995;
+      a.yawRate *= 0.994;
+      b.yawRate *= 0.994;
       a.impactPulse = Math.max(a.impactPulse, Math.min(0.6, 0.1 + relativeSpeed / 90));
       b.impactPulse = Math.max(b.impactPulse, Math.min(0.6, 0.1 + relativeSpeed / 90));
     }

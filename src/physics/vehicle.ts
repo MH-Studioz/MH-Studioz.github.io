@@ -817,6 +817,25 @@ export class RaceCar {
       ((torque * gearRatio * 0.9) / spec.wheelRadius) * this.throttle * limiter +
       ersPower / Math.max(15, speedAbs);
     if (reversing) driveForce = -this.throttle * mass * 3.4;
+    // Traction control cuts engine torque when the driven axle spins. Clamping
+    // each wheel's speed separately made one rear sit at +10% slip and the
+    // other at -11%: the fast wheel was capped while the slow one was dragged
+    // backwards by its own tyre, and the stock car held a steady 15-20 km/h on
+    // full throttle. Measure the axle instead and trim the drive demand.
+    const drivenMaxOmega = spec.awd
+      ? Math.max(
+          this.rigidWheels[0].omega,
+          this.rigidWheels[1].omega,
+          this.rigidWheels[2].omega,
+          this.rigidWheels[3].omega,
+        )
+      : Math.max(this.rigidWheels[2].omega, this.rigidWheels[3].omega);
+    const drivenSlipNow =
+      (drivenMaxOmega * spec.wheelRadius - speedAbs) / Math.max(1.2, Math.abs(speedAbs));
+    const tcTarget = this.assists.tractionControl === 'full' ? 0.1 : 0.16;
+    if (this.assists.tractionControl !== 'off' && speedAbs > 1 && drivenSlipNow > tcTarget) {
+      driveForce *= clamp(1 - (drivenSlipNow - tcTarget) * 2.5, 0.15, 1);
+    }
 
     const brakeTotal = this.brake * mass * spec.brakeDecel;
     const bias = this.config.setup.brakeBias / 100;
@@ -829,8 +848,13 @@ export class RaceCar {
     // slip ratio is measured against its 1.2 m/s floor, so the tyre model cannot
     // produce drive and a heavy car sat on the grid. Above walking pace the tyre
     // model owns the contact patch again, which restores wheelspin under power.
+    // Carry the launch assist past walking pace, fading it out by 5 m/s. The
+    // hard 2.5 m/s cut-off left the stock car balanced exactly on the boundary:
+    // the launch force pushed it to 2.56 m/s, the low-speed tyre model produced
+    // a negative rear slip and dragged it back, and it sat at 9 km/h forever.
+    const launchSpeed = Math.abs(this.vx);
     const standingStart =
-      !this.input.reverse && this.throttle > 0.05 && Math.abs(this.vx) < 2.5;
+      !this.input.reverse && this.throttle > 0.05 && launchSpeed < 5.0;
     // Clutch-type limited-slip differential: the rear wheels resist turning at
     // different speeds, so the loaded wheel receives the torque the spinning
     // one cannot use instead of both rears being driven independently. The
@@ -924,7 +948,10 @@ export class RaceCar {
       // A heavy car could sit on the grid with the throttle open and never
       // move. Once the car is rolling the tyre model takes over again.
       const launching = standingStart && wheelDriven;
-      if (launching) fxTyre = clamp(drivePerWheel, 0, gripForce);
+      if (launching) {
+        const launchBlend = clamp((5.0 - launchSpeed) / 2.5, 0, 1);
+        fxTyre = Math.max(fxTyre, clamp(drivePerWheel, 0, gripForce) * launchBlend);
+      }
 
       // Bullet's friction circle, applied per wheel and per step.
       const maxImpulse = load * mu * dt;
@@ -957,16 +984,26 @@ export class RaceCar {
       const maxWheelOmega = (spec.maxRpm * Math.PI * 2) / 60 / Math.max(0.5, gearRatio);
       wheel.omega = clamp(wheel.omega, -maxWheelOmega, maxWheelOmega);
 
-      // Traction control and ABS work on wheel speed, exactly as the real
-      // systems do: they stop the tyre exceeding its peak slip.
+      // The axle-level torque cut above does the traction control work. Keep a
+      // loose wheel-speed ceiling only as a runaway guard; clamping at the
+      // target itself was what split the rear axle into one spinning and one
+      // dragging wheel.
       if (this.assists.tractionControl !== 'off' && wheelDriven && vLong > 1) {
         const target = this.assists.tractionControl === 'full' ? 0.1 : 0.16;
-        const limit = (vLong * (1 + target)) / wheel.radius;
+        const limit = (vLong * (1 + target + 0.12)) / wheel.radius;
         if (wheel.omega > limit) wheel.omega = limit;
       }
       if (this.assists.abs && vLong > 2) {
         const lock = (vLong * (1 - 0.1)) / wheel.radius;
         if (wheel.omega < lock) wheel.omega = lock;
+      }
+      // A free-rolling wheel has no engine or brake torque, so the only torque
+      // on it is the tyre reaction. Integrating that as a flywheel made the
+      // stock's front wheels oscillate between 14 and 29 rad/s at 20 km/h;
+      // the resulting drag pinned two AI cars there for the whole straight.
+      // Roll the wheel at road speed instead, which is what a free wheel does.
+      if (!wheelDriven && brakeTorque <= 0.01) {
+        wheel.omega = vLong / Math.max(0.05, wheel.radius);
       }
 
       const fwx = fxTyre * wfx + fyTyre * wrx;
