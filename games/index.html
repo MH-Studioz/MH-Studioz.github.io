@@ -6,18 +6,18 @@
     <meta name="theme-color" content="#04080c" />
     <meta
       name="description"
-      content="Three games from MH Studioz: DEEP ATLAS, the geography rarity engine, GP 2026, the racing simulator, and TRACE, the circuit recognition game."
+      content="Four games from MH Studioz: DEEP ATLAS, the geography rarity engine, GP 2026, the racing simulator, TRACE, the circuit recognition game, and BLIND RUN, the two-player whiteout ski descent."
     />
-    <title>GAMES — DEEP ATLAS, GP 2026 &amp; TRACE</title>
+    <title>GAMES — DEEP ATLAS, GP 2026, TRACE &amp; BLIND RUN</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2305080c'/%3E%3Cpath d='M16 16h32M16 32h32M16 48h32M16 16v32M32 16v32M48 16v32' stroke='%2331e6c4' stroke-width='2' opacity='.8'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23ffb347'/%3E%3C/svg%3E"
     />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="GAMES — DEEP ATLAS &amp; GP 2026" />
+    <meta property="og:title" content="GAMES — DEEP ATLAS, GP 2026, TRACE &amp; BLIND RUN" />
     <meta
       property="og:description"
-      content="DEEP ATLAS: name the most obscure real places on Earth. GP 2026: open-wheel, GT and rally racing. TRACE: name the circuit from one unlabeled centerline. No accounts, no keys."
+      content="DEEP ATLAS: name the most obscure real places on Earth. GP 2026: open-wheel, GT and rally racing. TRACE: name the circuit from one unlabeled centerline. BLIND RUN: one skier in the fog, one navigator with the map. No accounts, no keys."
     />
     <meta property="og:url" content="https://mh-studioz.github.io/games/" />
     <meta property="og:image" content="https://mh-studioz.github.io/assets/og/games.jpg" />
@@ -189,7 +189,7 @@
 
       .cards {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(272px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
         gap: clamp(14px, 2vw, 22px);
         flex: 1;
       }
@@ -250,6 +250,12 @@
         --accent: #ffb454;
         --accent-soft: rgba(255, 180, 84, 0.16);
         --accent-line: rgba(255, 180, 84, 0.45);
+      }
+
+      .card.blind {
+        --accent: #a8c6d8;
+        --accent-soft: rgba(168, 198, 216, 0.16);
+        --accent-line: rgba(168, 198, 216, 0.45);
       }
 
       .card-top {
@@ -405,14 +411,14 @@
           <span class="brand-mark" aria-hidden="true">MH</span>
           <span>GAMES<small>MH STUDIOZ SHELF</small></span>
         </div>
-        <span class="shelf-tag">THREE TITLES · NO ACCOUNTS · NO KEYS</span>
+        <span class="shelf-tag">FOUR TITLES · NO ACCOUNTS · NO KEYS</span>
       </header>
 
       <section class="intro">
         <span class="eyebrow">PICK A DESCENT</span>
         <h1>Choose your<br /><em>next session.</em></h1>
         <p>
-          One is about the planet, one about the lap, one about the line. All three run entirely in
+          One is about the planet, two about the line, one about trust. All four run entirely in
           the browser, need no sign-in and keep your scores on your own device.
         </p>
       </section>
@@ -456,8 +462,27 @@
           </div>
         </a>
 
+        <a class="card blind" href="./blind-run/">
+          <div class="card-top"><span>03 / DESCENT</span><b>NEW</b></div>
+          <h2>Blind Run</h2>
+          <p>
+            The skier sees fifteen metres of whiteout. The navigator sees the whole mountain. Talk
+            them through the gates, the trees and the cliff edge before the clock runs out.
+          </p>
+          <ul class="facts">
+            <li>3 descents</li>
+            <li>Two players</li>
+            <li>One keyboard</li>
+            <li>Solo auto-nav</li>
+          </ul>
+          <div class="card-foot">
+            <span class="status">ONE FILE · NO INSTALL<br />REPLAY EVERY RUN</span>
+            <span class="cta">Drop in <span aria-hidden="true">→</span></span>
+          </div>
+        </a>
+
         <a class="card trace" href="./trace/">
-          <div class="card-top"><span>03 / RECOGNITION</span><b>NEW</b></div>
+          <div class="card-top"><span>04 / RECOGNITION</span><b>NEW</b></div>
           <h2>Trace</h2>
           <p>
             One circuit centerline with every label stripped off. Read the shape, name the track,
