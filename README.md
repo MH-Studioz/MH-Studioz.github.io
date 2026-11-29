@@ -9,7 +9,7 @@ The site root is a redirect to the shelf, and the repository is published as `MH
 | # | Game | What it is | Facts |
 | --- | --- | --- | --- |
 | 01 | [**DEEP ATLAS**](games/deep-atlas/) | Geography rarity game — name the most obscure real place that fits the prompt | 7,970 places · 5 modes · 3 clocks · daily · party |
-| 02 | [**GP 2026**](games/apex-gp-2026/) | Open-wheel, GT, prototype, hypercar, stock and kart racing, plus gravel rally | 41 circuits · 8 cars · 2 rally stages · time trial · party |
+| 02 | [**GP 2026**](games/apex-gp-2026/) | Open-wheel, GT, prototype, hypercar, stock, rally and kart racing | 41 circuits · 9 cars · 2 rally stages · time trial · party |
 | 03 | [**TRACE**](games/trace/) | Circuit recognition — one unlabeled centerline, one name | 140 circuits · 10 championships · 3 difficulties · podium archive · daily · party |
 
 All three share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. Scores, streaks and settings live in `localStorage`; private parties use a six-digit code over PeerJS, with no account and no server of ours.
@@ -21,14 +21,15 @@ A racing simulator built with TypeScript, Vite and Three.js, shipped in the brow
 **Circuits and cars**
 
 - **41 real circuits plus two gravel rally stages** generated from GeoJSON outlines, with elevation, banking, kerbs, run-off, tyre walls, sponsor boards, marshal posts, camera cranes, flag poles, paddock awnings, start lights, a painted grid, rubbered-in racing line, grandstands and DRS zones.
-- **Eight car models** with genuinely different physics and bodies:
+- **Nine car classes** with genuinely different physics and their own liveries:
   - **GP Hybrid** — 798 kg turbo-hybrid, maximum downforce.
-  - **GP V10** — 760 kg high-revving V10, less aero, higher top speed.
+  - **GP V10** — 760 kg high-revving V10, less aero, higher top speed; shares the 2026 open-wheel shell with the hybrid, scaled to its shorter wheelbase.
   - **GP Junior** — 620 kg entry formula, lower power and grip.
   - **GP GT** — 1,364 kg GT3-style coupe with closed cockpit, ABS-friendly braking and sequential gears.
   - **GP Prototype** — 1,030 kg closed-cockpit hybrid endurance prototype with high-downforce bodywork and ERS.
   - **GP Hypercar** — 1,450 kg road-based hybrid hypercar with active aero, wide bodywork and ERS.
   - **GP Stock** — 1,550 kg full-size stock car with a big rear wing, four-speed gearbox and mechanical grip.
+  - **GP Rally** — 1,230 kg all-wheel-drive rally hatch with long-travel suspension for the gravel stages.
   - **GP Kart** — 175 kg direct-drive kart, single gear, 115 km/h and no DRS or ERS.
 
 **Modes and setup**
@@ -37,13 +38,13 @@ A racing simulator built with TypeScript, Vite and Three.js, shipped in the brow
 - **Car studio:** team and driver identity, paint, five livery patterns, race number, visor tint, aero package, wing angles, brake bias, differential, suspension, ride height and starting compound. The default livery is black and blue, and everything persists locally.
 - **Race builder:** choose the car, tune it in the studio, pick a circuit, then set weather, time of day, AI count (0, 5 or 9), AI difficulty, track-limit strictness and race flags before the standing start.
 - **Time Trial:** ideal conditions — dry, daylight, no AI, limits off — with the current car and circuit, plus a persistent best-lap ghost recorded at 20 Hz.
-- **Multiplayer:** host a private party and share a six-digit code, or join with one. The host launches the race with the party's circuit and car; every guest enters the same session, and lightweight car poses are relayed over PeerJS/WebRTC so party cars appear on track. Contact and authoritative race-state reconciliation are not part of this build.
+- **Multiplayer:** host a private party and share a six-digit code, or join with one. The host launches the race with the party's circuit and car; every guest enters the same session, and lightweight car poses are relayed over PeerJS/WebRTC so party cars appear on track. Every member starts in a grid box of their own, and a guest's car is solid against yours rather than a ghost; authoritative race-state reconciliation is still not part of this build.
 
 **Driving**
 
 - **120 Hz fixed-step physics:** load-sensitive tyre grip, wet and gravel surface grip, tyre temperatures and wear, fuel burn, DRS, ERS, brake bias, differential, suspension and banked corners.
 - **Racecraft and contact:** pure-pursuit AI with braking-distance planning, traffic awareness, staggered start-lane holding, off-track recovery and stuck-car resets; two-circle capsule hitboxes, bodywork-aware barrier contact and a barrier at the visible edge of the run-off.
-- **Standing starts:** five gantry lamps illuminate in sequence, hold red for an unpredictable beat, then go out together; the race clock starts on lights out. The painted grid uses wider staggered boxes for ten cars.
+- **Standing starts:** five gantry lamps illuminate in sequence, hold red for an unpredictable beat, then go out together; the race clock starts on lights out. Every grid slot has its own painted box, and the field lines up on 8.4 m rows with the right-hand column staggered back.
 - **Pit stops:** Monza's pit entry, exit and box are explicitly calibrated; pit-lane ribbons stay outside the racing surface, with pit-box detection, speed limiter, tyre changes, wing and brake repairs.
 - **Weather:** wet sessions switch the field to wet tyres, add rain, diminish slick grip, lower AI pace and cool the tyres.
 - **Driver aids:** traction control, ABS, stability control, automatic gearbox, racing line, difficulty presets, camera modes and full remapping-free keyboard controls.
