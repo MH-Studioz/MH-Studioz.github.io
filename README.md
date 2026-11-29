@@ -9,7 +9,7 @@ The site root is a redirect to the shelf, and the repository is published as `MH
 | # | Game | What it is | Facts |
 | --- | --- | --- | --- |
 | 01 | [**DEEP ATLAS**](games/deep-atlas/) | Geography rarity game — name the most obscure real place that fits the prompt | 7,970 places · 5 modes · 3 clocks · daily · party |
-| 02 | [**GP 2026**](games/apex-gp-2026/) | Open-wheel, GT, prototype, hypercar, stock, rally and kart racing | 41 circuits · 9 cars · 2 rally stages · time trial · party |
+| 02 | [**GP 2026**](games/gp26/) | Open-wheel, GT, prototype, hypercar, stock, rally and kart racing | 41 circuits · 9 cars · 2 rally stages · time trial · party |
 | 03 | [**TRACE**](games/trace/) | Circuit recognition — one unlabeled centerline, one name | 140 circuits · 10 championships · 3 difficulties · podium archive · daily · party |
 
 All three share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. Scores, streaks and settings live in `localStorage`; private parties use a six-digit code over PeerJS, with no account and no server of ours.
@@ -101,7 +101,7 @@ All three games are separate Vite inputs, so one `npm run dev` serves the whole 
 | Page | Dev URL |
 | --- | --- |
 | Shelf | `http://127.0.0.1:5173/games/` |
-| GP 2026 | `http://127.0.0.1:5173/games/apex-gp-2026/` |
+| GP 2026 | `http://127.0.0.1:5173/games/gp26/` |
 | DEEP ATLAS | `http://127.0.0.1:5173/games/deep-atlas/` |
 | TRACE | `http://127.0.0.1:5173/games/trace/` |
 
@@ -124,7 +124,7 @@ npm run desktop:build
 
 The workflow needs **Settings → Pages → Source: GitHub Actions** once. It runs `npm ci`, `npm run build`, `actions/configure-pages`, then uploads `dist/` and deploys it. Because the whole site is one artifact, a push that only touches one game still rebuilds and redeploys all three.
 
-Old `mh-studioz.github.io/apex-gp-2026/...` links, and bare `/deep-atlas/` links, return `public/404.html`, which forwards them to the matching new path (`/games/`, `/games/deep-atlas/`, `/games/apex-gp-2026/` or `/assets/...`).
+Old `mh-studioz.github.io/apex-gp-2026/...` links, and bare `/deep-atlas/` links, return `public/404.html`, which forwards them to the matching new path (`/games/`, `/games/deep-atlas/`, `/games/gp26/` or `/assets/...`).
 
 ## Project layout
 
@@ -141,7 +141,7 @@ src/            GP 2026 source
 electron/       desktop main process and preload
 games/
   index.html    the shelf
-  apex-gp-2026/ GP 2026 page and entry
+  gp26/         GP 2026 page and entry
   deep-atlas/   DEEP ATLAS page, its atlas data and source
   trace/        TRACE page, source, data/circuits.json and data/podiums.json
 scripts/        gen-trace-circuits.mjs (rebuilds the TRACE dataset)

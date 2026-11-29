@@ -17,8 +17,8 @@ export default defineConfig({
         root: fileURLToPath(new URL('./index.html', import.meta.url)),
         // The shelf page that links both games: /games/
         gamesHub: fileURLToPath(new URL('./games/index.html', import.meta.url)),
-        // The racing game lives under the games shelf: /games/apex-gp-2026/
-        apex: fileURLToPath(new URL('./games/apex-gp-2026/index.html', import.meta.url)),
+        // The racing game lives under the games shelf: /games/gp26/
+        apex: fileURLToPath(new URL('./games/gp26/index.html', import.meta.url)),
         // DEEP ATLAS lives next to it: /games/deep-atlas/
         deepAtlas: fileURLToPath(new URL('./games/deep-atlas/index.html', import.meta.url)),
         // TRACE sits beside it: /games/trace/

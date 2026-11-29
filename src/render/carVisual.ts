@@ -164,8 +164,10 @@ float py = lp.y;
 float pz = lp.z;
 vec3 livery = uPrimary;
 if (uPattern < 0.5) {
-  float stripe = 1.0 - smoothstep(0.035, 0.085, abs(px - 0.62));
-  livery = mix(livery, uAccent, stripe * 0.95);
+  // Softer, slightly wider and only 70% accent: a harder white band read as a
+  // pale patch where it crossed a scanned car's panel breaks.
+  float stripe = 1.0 - smoothstep(0.04, 0.11, abs(px - 0.62));
+  livery = mix(livery, uAccent, stripe * 0.7);
   livery = mix(livery, uSecondary, smoothstep(0.42, 0.0, py) * 0.55);
   float noseBand = smoothstep(0.88, 0.94, pz) * (1.0 - smoothstep(0.94, 0.99, pz));
   livery = mix(livery, uAccent, noseBand * 0.55);
@@ -232,7 +234,7 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
       .replace('#include <common>', `#include <common>\n${LIVERY_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${LIVERY_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'apex-gp-livery-v1';
+  mat.customProgramCacheKey = () => 'apex-gp-livery-v2';
   return mat;
 }
 
@@ -511,7 +513,7 @@ export class CarVisual {
       case 'wheel':
         return sharedMaterial('wheel', '#0b0c0e', 0.82, 0.05);
       case 'metal':
-        return sharedMaterial('metal', '#8a8f96', 0.24, 0.95);
+        return sharedMaterial('metal', '#565b63', 0.3, 0.9);
     }
   }
 
@@ -782,7 +784,12 @@ export class CarVisual {
    */
   /** Double-sided material for a scanned body part (paint is per car, rest shared). */
   private modelMaterial(role: ModelRole): THREE.Material {
-    if (role === 'body') return this.getMaterial('body');
+    // Scanned bodies are painted as one shell: a node called "stripe", "logo",
+    // "mirror" or "chrome" is a part of that shell, not a decal. Giving those
+    // nodes the flat accent/metal colour left bright patches stuck to the flank
+    // of the prototype, hypercar and stock, so anything that is bodywork on a
+    // scan is painted with the livery like the rest of the panel.
+    if (role === 'body' || role === 'accent') return this.getMaterial('body');
     const base =
       role === 'glass'
         ? glassMaterial('model', '#0d1620', 0.06, 0.9, 0.58)

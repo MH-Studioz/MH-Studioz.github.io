@@ -905,6 +905,16 @@ export class RaceCar {
       const gripForce = mu * load;
       let fxTyre = s > 1e-6 ? (sx / s) * curve * gripForce : 0;
       let fyTyre = s > 1e-6 ? -(sy / s) * curve * gripForce : 0;
+      // Driven wheels take the drive force the tyre can hold (capped at grip)
+      // whenever the throttle is open, instead of relying on the slip model at
+      // low speed: there the low-speed regularisation kept the slip near zero,
+      // the wheel was dragged back through zero, and the resulting drag
+      // cancelled the drive. A heavy car could sit on the grid with the
+      // throttle open and never move. The wheel still spins up freely under
+      // power and traction control still trims it.
+
+      const launching = !wheel.front && !this.input.reverse && this.throttle > 0.05;
+      if (launching) fxTyre = clamp(drivePerWheel, 0, gripForce);
 
       // Bullet's friction circle, applied per wheel and per step.
       const maxImpulse = load * mu * dt;
@@ -915,9 +925,15 @@ export class RaceCar {
       // Wheel spin: engine torque in, brake torque and tyre reaction out.
       const spinDirection = Math.sign(wheel.omega) || Math.sign(vLong) || 1;
       const brakeTorqueSigned = brakeTorque * spinDirection;
+      // Under the launch force the wheel is not taking a slip reaction: the
+      // drive demand is what the tyre gets, so let the wheel spin up freely
+      // (traction control still trims it) instead of dragging itself back
+      // through zero slip and cancelling the force.
       const nextOmega =
         wheel.omega +
-        ((driveTorque - coast - brakeTorqueSigned - fxTyre * wheel.radius) / WHEEL_INERTIA) * dt;
+        ((driveTorque - coast - brakeTorqueSigned - (launching ? 0 : fxTyre * wheel.radius)) /
+          WHEEL_INERTIA) *
+          dt;
       if (brakeTorque > 0 && Math.sign(nextOmega) !== Math.sign(wheel.omega || spinDirection) && Math.abs(vLong) > 0.5) {
         wheel.omega = 0; // locked: the tyre is now sliding, not rolling
       } else if (brakeTorque <= 0 && this.throttle < 0.05 && Math.abs(vLong) < 1.5) {
