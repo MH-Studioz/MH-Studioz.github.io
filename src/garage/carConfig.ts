@@ -55,6 +55,8 @@ export interface CarClassSpec {
   torquePeak: number;
   drs: boolean;
   ers: boolean;
+  /** All four wheels are driven. WRC cars are AWD; everything else is RWD. */
+  awd?: boolean;
   /** Half of the body length used for car-to-car contact, in metres. */
   collisionHalfLength: number;
   /** Half of the body width used for car-to-car contact, in metres. */
@@ -302,6 +304,7 @@ export const CAR_CLASSES: Record<CarClass, CarClassSpec> = {
     torquePeak: 500,
     drs: false,
     ers: false,
+    awd: true,
     collisionHalfLength: 2.06,
     collisionHalfWidth: 0.95,
     collisionCenterZ: 0,

@@ -754,7 +754,9 @@ export class RaceCar {
     // wheels: wheelspin has to show on the rev counter, hit the limiter and pull
     // power. Deriving RPM from road speed let a spinning rear keep full torque.
     const roadRpm = ((speedAbs / wheelCircumference) * 60) * rpmRatio;
-    const drivenOmega = (this.rigidWheels[2].omega + this.rigidWheels[3].omega) / 2;
+    const drivenOmega = spec.awd
+      ? (this.rigidWheels[0].omega + this.rigidWheels[1].omega + this.rigidWheels[2].omega + this.rigidWheels[3].omega) / 4
+      : (this.rigidWheels[2].omega + this.rigidWheels[3].omega) / 2;
     const drivenRpm = (Math.abs(drivenOmega) * 60 * rpmRatio) / (2 * Math.PI);
     this.rpm = clamp(Math.max(spec.idleRpm, drivenRpm), spec.idleRpm, spec.maxRpm);
 
@@ -818,8 +820,17 @@ export class RaceCar {
 
     const brakeTotal = this.brake * mass * spec.brakeDecel;
     const bias = this.config.setup.brakeBias / 100;
-    const driven = [2, 3];
+    // The rally car is the one AWD class; the rest drive the rear axle. Sharing
+    // the drive across all four contact patches is what lets it pull out of a
+    // gravel hairpin instead of spinning one axle.
+    const driven = spec.awd ? [0, 1, 2, 3] : [2, 3];
     const drivePerWheel = driveForce / driven.length;
+    // A standing start is the only place the launch force applies. From rest the
+    // slip ratio is measured against its 1.2 m/s floor, so the tyre model cannot
+    // produce drive and a heavy car sat on the grid. Above walking pace the tyre
+    // model owns the contact patch again, which restores wheelspin under power.
+    const standingStart =
+      !this.input.reverse && this.throttle > 0.05 && Math.abs(this.vx) < 2.5;
     // Clutch-type limited-slip differential: the rear wheels resist turning at
     // different speeds, so the loaded wheel receives the torque the spinning
     // one cannot use instead of both rears being driven independently. The
@@ -871,10 +882,11 @@ export class RaceCar {
 
       const axleBrake = (wheel.front ? bias : 1 - bias) / 2;
       const brakeTorque = brakeTotal * axleBrake * wheel.radius;
-      const driveTorque = wheel.front
-        ? 0
-        : drivePerWheel * wheel.radius + (i === 2 ? -lsdTorque : lsdTorque);
-      const coast = wheel.front ? 0 : coastTorque;
+      const wheelDriven = driven.includes(i);
+      const driveTorque = wheelDriven
+        ? drivePerWheel * wheel.radius + (!wheel.front ? (i === 2 ? -lsdTorque : lsdTorque) : 0)
+        : 0;
+      const coast = wheelDriven ? coastTorque : 0;
 
       if (!wheel.contact || load <= 1) {
         wheel.slipAngle = 0;
@@ -906,14 +918,12 @@ export class RaceCar {
       let fxTyre = s > 1e-6 ? (sx / s) * curve * gripForce : 0;
       let fyTyre = s > 1e-6 ? -(sy / s) * curve * gripForce : 0;
       // Driven wheels take the drive force the tyre can hold (capped at grip)
-      // whenever the throttle is open, instead of relying on the slip model at
-      // low speed: there the low-speed regularisation kept the slip near zero,
-      // the wheel was dragged back through zero, and the resulting drag
-      // cancelled the drive. A heavy car could sit on the grid with the
-      // throttle open and never move. The wheel still spins up freely under
-      // power and traction control still trims it.
-
-      const launching = !wheel.front && !this.input.reverse && this.throttle > 0.05;
+      // on the grid, instead of relying on the slip model at low speed: there
+      // the low-speed regularisation kept the slip near zero, the wheel was
+      // dragged back through zero, and the resulting drag cancelled the drive.
+      // A heavy car could sit on the grid with the throttle open and never
+      // move. Once the car is rolling the tyre model takes over again.
+      const launching = standingStart && wheelDriven;
       if (launching) fxTyre = clamp(drivePerWheel, 0, gripForce);
 
       // Bullet's friction circle, applied per wheel and per step.
@@ -949,7 +959,7 @@ export class RaceCar {
 
       // Traction control and ABS work on wheel speed, exactly as the real
       // systems do: they stop the tyre exceeding its peak slip.
-      if (this.assists.tractionControl !== 'off' && !wheel.front && vLong > 1) {
+      if (this.assists.tractionControl !== 'off' && wheelDriven && vLong > 1) {
         const target = this.assists.tractionControl === 'full' ? 0.1 : 0.16;
         const limit = (vLong * (1 + target)) / wheel.radius;
         if (wheel.omega > limit) wheel.omega = limit;

@@ -116,7 +116,10 @@ export function loadCarTemplate(): Promise<THREE.Group | null> {
 }
 
 function finishParams(finish: CarConfig['livery']['finish']): { roughness: number; metalness: number } {
-  if (finish === 'matte') return { roughness: 0.68, metalness: 0.05 };
+  // A near-mirror matte black roof reflected the pale horizon at grazing angles
+  // and read as a silver panel. Matte paint is a diffuse finish, so it gets a
+  // high roughness and no metallic response.
+  if (finish === 'matte') return { roughness: 0.94, metalness: 0 };
   if (finish === 'carbon') return { roughness: 0.3, metalness: 0.72 };
   return { roughness: 0.22, metalness: 0.24 };
 }
@@ -164,13 +167,15 @@ float py = lp.y;
 float pz = lp.z;
 vec3 livery = uPrimary;
 if (uPattern < 0.5) {
-  // Softer, slightly wider and only 70% accent: a harder white band read as a
-  // pale patch where it crossed a scanned car's panel breaks.
-  float stripe = 1.0 - smoothstep(0.04, 0.11, abs(px - 0.62));
-  livery = mix(livery, uAccent, stripe * 0.7);
+  // A narrow, 30% accent stripe: at 70% the near-white accent crossed the
+  // scanned cars' panel breaks as big pale patches along the flank and nose.
+  float stripe = 1.0 - smoothstep(0.045, 0.1, abs(px - 0.62));
+  livery = mix(livery, uAccent, stripe * 0.3);
   livery = mix(livery, uSecondary, smoothstep(0.42, 0.0, py) * 0.55);
+  // A hint of accent across the nose, not a cap: at 0.55 the stock's broad
+  // front clip read as a bare white patch in daylight.
   float noseBand = smoothstep(0.88, 0.94, pz) * (1.0 - smoothstep(0.94, 0.99, pz));
-  livery = mix(livery, uAccent, noseBand * 0.55);
+  livery = mix(livery, uAccent, noseBand * 0.16);
 } else if (uPattern < 1.5) {
   livery = mix(uPrimary, uSecondary, (1.0 - smoothstep(0.12, 0.82, pz)) * 0.88);
   livery = mix(livery, uAccent, smoothstep(0.88, 1.0, py) * 0.55);
@@ -211,7 +216,7 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
     color: new THREE.Color(config.livery.primary),
     roughness: finish.roughness,
     metalness: finish.metalness,
-    envMapIntensity: config.livery.finish === 'gloss' ? 1.3 : 0.7,
+    envMapIntensity: config.livery.finish === 'gloss' ? 1.3 : config.livery.finish === 'carbon' ? 0.7 : 0.12,
   });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCarInv = uniforms.uCarInv;
@@ -234,7 +239,7 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
       .replace('#include <common>', `#include <common>\n${LIVERY_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${LIVERY_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'apex-gp-livery-v2';
+  mat.customProgramCacheKey = () => 'apex-gp-livery-v5';
   return mat;
 }
 
@@ -252,7 +257,14 @@ function sharedMaterial(key: string, color: string, roughness: number, metalness
 }
 
 /** Glass is the same per class, so one tinted pane material serves every car of that class. */
-function glassMaterial(key: string, color: string, roughness: number, metalness: number, opacity: number): THREE.MeshStandardMaterial {
+function glassMaterial(
+  key: string,
+  color: string,
+  roughness: number,
+  metalness: number,
+  opacity: number,
+  envMapIntensity = 1,
+): THREE.MeshStandardMaterial {
   const cacheKey = `glass-${key}`;
   const cached = SHARED_MATERIALS.get(cacheKey);
   if (cached) return cached;
@@ -262,6 +274,7 @@ function glassMaterial(key: string, color: string, roughness: number, metalness:
     metalness,
     transparent: true,
     opacity,
+    envMapIntensity,
   });
   SHARED_MATERIALS.set(cacheKey, mat);
   return mat;
@@ -278,7 +291,15 @@ function roleForNode(name: string): 'body' | 'accent' | 'carbon' | 'titanium' | 
 }
 
 /** Paint role a scanned mesh is painted with. */
-type ModelRole = 'body' | 'carbon' | 'metal' | 'accent' | 'glass';
+type ModelRole =
+  | 'body'
+  | 'carbon'
+  | 'metal'
+  | 'accent'
+  | 'glass'
+  | 'headlight'
+  | 'taillight'
+  | 'sidemarker';
 
 /**
  * The uploaded scans are thin, often single-sided shells: with front-face culling
@@ -297,6 +318,23 @@ function modelRoleMaterial(key: string, base: THREE.MeshStandardMaterial): THREE
   return material;
 }
 
+/**
+ * Lamps are the one part of a scanned shell that must not take body paint: the
+ * stock scan carries its headlamps and tail lamps as `mm_lights` nodes, and a
+ * body-coloured lamp is an invisible one. Rear clusters are told apart by the
+ * usual English/French exporter markers (`r_light`, `redlight`, `boot`, …).
+ */
+function lightRoleForNode(name: string): 'headlight' | 'taillight' | 'sidemarker' | null {
+  const n = name.toLowerCase();
+  if (!/light|lamp|phare|headlamp|drl|indicator|blinker|feu/.test(n)) return null;
+  if (/tail|rear|r.?light|red.?light|stop|boot|feu.?arriere/.test(n)) return 'taillight';
+  // Side/turn markers and hood lamps are small amber lenses. Sending them to
+  // the white headlamp material put a glowing white disc on the stock's rear
+  // quarter, which read as a hole in the livery instead of a marker lamp.
+  if (/body|side|marker|hood|bonnet|turn|indicator|blinker|clignotant|wing/.test(n)) return 'sidemarker';
+  return 'headlight';
+}
+
 /** Paint roles for the uploaded closed-wheel scans, whose node names are a mix of
  *  languages and exporters. Anything unrecognised becomes bodywork. */
 function modelRoleForNode(name: string): ModelRole {
@@ -308,7 +346,13 @@ function modelRoleForNode(name: string): ModelRole {
     return 'carbon';
   }
   if (/rim|jant|llanta|chrome|chrom|metal|exhaust|echapp|brake|disc|disque|rotor|moyeu/.test(n)) return 'metal';
-  if (/light|far|phare|lamp|headlight|taillight|badge|logo|stripe|decal|mirror|miroir/.test(n)) return 'accent';
+  // The GT scan calls its white roof stripe mesh "whitelight"; sending that to
+  // the headlamp lens painted the whole roof in glowing white. Only a mesh
+  // whose name is about a lamp can take lens material.
+  if (/whitelight|white_light/.test(n)) return 'body';
+  const lamp = lightRoleForNode(n);
+  if (lamp) return lamp;
+  if (/badge|logo|stripe|decal|mirror|miroir/.test(n)) return 'accent';
   return 'body';
 }
 
@@ -401,7 +445,7 @@ export class CarVisual {
   /** One material per body role for this car, shared by every panel using it. */
   private readonly roleMaterials = new Map<string, THREE.Material>();
   /** One lens material per light type, shared by every lamp on this car. */
-  private readonly lightMaterials = new Map<'head' | 'drl' | 'tail', THREE.MeshStandardMaterial>();
+  private readonly lightMaterials = new Map<'head' | 'drl' | 'tail' | 'marker', THREE.MeshStandardMaterial>();
   private sidewallMat: THREE.MeshStandardMaterial | null = null;
   private compoundRingMat: THREE.MeshStandardMaterial | null = null;
   private brakeDiscMat: THREE.MeshStandardMaterial | null = null;
@@ -663,6 +707,24 @@ export class CarVisual {
     scene.position.sub(new THREE.Vector3(center.x, box.min.y, center.z));
     holder.updateMatrixWorld(true);
 
+    // Several scans model their side glazing (and the junior's whole sidepod)
+    // as an opening with no interior behind it, so a side view looked straight
+    // through the car to the barrier, which read as a pale patch on the flank.
+    // Re-read the bounds after seating the shell on y = 0 so the liner sits
+    // inside the body instead of hanging below it.
+    box = vertexBounds(holder);
+    const bodyHeight = box.max.y - box.min.y;
+    const bodyWidth = box.max.x - box.min.x;
+    const bodyLength = box.max.z - box.min.z;
+    const liner = new THREE.Mesh(
+      new THREE.BoxGeometry(bodyWidth * 0.72, bodyHeight * 0.5, bodyLength * 0.68),
+      sharedMaterial('cockpit-liner', '#05070a', 0.95, 0.02),
+    );
+    liner.position.set(0, box.min.y + bodyHeight * 0.44, (box.min.z + box.max.z) / 2);
+    liner.castShadow = false;
+    liner.receiveShadow = true;
+    holder.add(liner);
+
     this.modelScale = scale;
     this.modelRoot = holder;
 
@@ -718,7 +780,11 @@ export class CarVisual {
       let lowest = Infinity;
       let minX = 0;
       let maxX = 0;
-      const wheelMat = this.modelMaterial('carbon');
+      // Scanned wheels include tyre and rim in one mesh. Carbon's polished
+      // metalness turned the whole wheel into a flat grey disc in daylight,
+      // which read as a missing tyre; matte rubber lets the scanned rim shading
+      // show while the tread reads black.
+      const wheelMat = modelRoleMaterial('model-wheel-rubber', this.getMaterial('wheel') as THREE.MeshStandardMaterial);
       for (const mesh of meshes) {
         const geometry = mesh.geometry.clone();
         mesh.updateWorldMatrix(true, false);
@@ -752,6 +818,18 @@ export class CarVisual {
         ring.rotation.y = Math.PI / 2;
         ring.position.x = outboard * ringX;
         spin.add(ring);
+        // The scan's tyre and rim share one black mesh, so a matte tyre left the
+        // wheel reading as a flat black disc. A metal face on the outboard side
+        // restores a rim inside the coloured compound ring.
+        const rimRadius = Math.max(0.06, radius * 0.52);
+        const rimGeo = sharedGeometry(`model-rim-${radius.toFixed(3)}`, () => {
+          const geo = new THREE.CylinderGeometry(rimRadius, rimRadius, 0.02, 20);
+          geo.rotateZ(Math.PI / 2);
+          return geo;
+        });
+        const rim = new THREE.Mesh(rimGeo, this.modelMaterial('metal'));
+        rim.position.x = outboard * ringX * 0.86;
+        spin.add(rim);
       }
       // Brake disc inside the rim, hot under braking like the procedural cars.
       const discGeo = sharedGeometry(`model-disc-${radius.toFixed(3)}`, () => {
@@ -788,11 +866,22 @@ export class CarVisual {
     // "mirror" or "chrome" is a part of that shell, not a decal. Giving those
     // nodes the flat accent/metal colour left bright patches stuck to the flank
     // of the prototype, hypercar and stock, so anything that is bodywork on a
-    // scan is painted with the livery like the rest of the panel.
+    // scan is painted with the livery like the rest of the panel. Lamps are the
+    // exception: they keep their lens material so the lights still read.
     if (role === 'body' || role === 'accent') return this.getMaterial('body');
+    if (role === 'headlight' || role === 'taillight') {
+      const lens = this.lightMaterial(role === 'headlight' ? 'head' : 'tail');
+      return modelRoleMaterial(`model-${role}`, lens);
+    }
+    if (role === 'sidemarker') {
+      return modelRoleMaterial('model-sidemarker', this.lightMaterial('marker'));
+    }
     const base =
       role === 'glass'
-        ? glassMaterial('model', '#0d1620', 0.06, 0.9, 0.58)
+        // Scanned glass often includes the roof: a mirror finish reflected the
+        // whole sky and turned the GT's roof silver. Keep it a dark tint with
+        // almost no environment reflection.
+        ? glassMaterial('model', '#04070a', 0.6, 0, 0.95, 0.12)
         : (this.getMaterial(role) as THREE.MeshStandardMaterial);
     return modelRoleMaterial(`model-${role}`, base);
   }
@@ -908,13 +997,15 @@ export class CarVisual {
    * tail lamps each share a single instance, so a full grid adds two lit
    * programmes per car instead of a fresh material for every lamp.
    */
-  private lightMaterial(kind: 'head' | 'drl' | 'tail'): THREE.MeshStandardMaterial {
+  private lightMaterial(kind: 'head' | 'drl' | 'tail' | 'marker'): THREE.MeshStandardMaterial {
     const cached = this.lightMaterials.get(kind);
     if (cached) return cached;
     const mat = new THREE.MeshStandardMaterial({
-      color: kind === 'tail' ? '#ff1a1a' : '#ffffff',
-      emissive: new THREE.Color(kind === 'tail' ? '#ff0000' : kind === 'drl' ? '#cfe9ff' : '#bfe6ff'),
-      emissiveIntensity: kind === 'tail' ? 1.4 : kind === 'drl' ? 2.6 : 2.2,
+      color: kind === 'tail' ? '#ff1a1a' : kind === 'marker' ? '#7a3a00' : '#ffffff',
+      emissive: new THREE.Color(
+        kind === 'tail' ? '#ff0000' : kind === 'drl' ? '#cfe9ff' : kind === 'marker' ? '#ff8a1a' : '#bfe6ff',
+      ),
+      emissiveIntensity: kind === 'tail' ? 1.4 : kind === 'drl' ? 2.6 : kind === 'marker' ? 0.3 : 2.2,
       roughness: 0.22,
       metalness: 0.08,
     });
@@ -1490,11 +1581,23 @@ export class CarVisual {
     seat.position.set(0, 0.44, -0.28);
     seat.rotation.x = -0.16;
     root.add(seat);
-    // The driver: without one the kart looked parked and empty.
-    const torso = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.44, 0.26, 3, 0.07), carbonMat);
+    // The driver: without one the kart looked parked and empty. A carbon torso
+    // disappeared into the carbon seat, leaving the helmet floating, so the
+    // suit carries the livery's second colour and gets arms to the wheel.
+    const torso = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.44, 0.26, 3, 0.07), secondaryMat);
     torso.position.set(0, 0.72, -0.24);
     torso.rotation.x = -0.12;
     root.add(torso);
+    for (const side of [-1, 1]) {
+      root.add(
+        tubeBetween(
+          new THREE.Vector3(side * 0.16, 0.84, -0.16),
+          new THREE.Vector3(side * 0.1, 0.74, 0.31),
+          0.035,
+          secondaryMat,
+        ),
+      );
+    }
     for (const side of [-1, 1]) {
       const pod = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.2, 0.82, 3, 0.05), bodyMat);
       pod.position.set(side * 0.44, 0.28, -0.06);

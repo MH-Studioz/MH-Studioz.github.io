@@ -464,6 +464,11 @@ export class AIDriver {
     const throttleCap = clamp(1 - 0.9 * (lateralDemand / Math.max(5, car.lateralAccel)), 0.1, 1);
     throttle = Math.min(throttle, throttleCap);
     if (speed < 24 && throttle > 0.74) throttle = 0.74;
+    // Standing start: the launch force ends at walking pace and the low-speed
+    // tyre model cannot pull a heavy car on the AI's usual 60% pulling-away
+    // throttle, so the field bogged. Full drive for the first second, then the
+    // normal pace takes over.
+    if (this.launchTimer > 1.4 && speed < 12 && brake < 0.05) throttle = 1;
     if (car.tyreLife < 0.3) throttle = Math.min(throttle, 0.92);
 
     if (car.inPitLane && !this.wantsPit) {
