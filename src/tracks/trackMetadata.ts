@@ -117,6 +117,15 @@ export const TRACK_METADATA: Record<string, TrackMeta> = {
     pitEntry: 0.858,
     pitExit: 0.048,
     pitBox: 0.974,
+    // Real Monza run-off: a wide gravel trap at the Rettifilo, the two
+    // Lesmos, Ascari and Parabolica, instead of one 6.5 m strip everywhere.
+    runoffZones: [
+      { at: 0.1044, width: 15, spread: 0.022 },
+      { at: 0.33, width: 11, spread: 0.024 },
+      { at: 0.4, width: 11, spread: 0.024 },
+      { at: 0.495, width: 13, spread: 0.026 },
+      { at: 0.865, width: 18, spread: 0.03 },
+    ],
     banking: [{ at: 0.9, deg: 7, spread: 0.025, snapWindow: 0.05 }],
     elevation: [
       { at: 0.0, height: 10 },

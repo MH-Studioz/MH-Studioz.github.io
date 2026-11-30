@@ -1,6 +1,6 @@
 # MH Studioz — Games
 
-Three browser games in one repository, served from the domain root at **https://mh-studioz.github.io/games/**. No accounts, no API keys and no backend: every game runs entirely in the browser and keeps its records on the device.
+Four browser games in one repository, served from the domain root at **https://mh-studioz.github.io/games/**. No accounts, no API keys and no backend: every game runs entirely in the browser and keeps its records on the device.
 
 The site root is a redirect to the shelf, and the repository is published as `MH-Studioz.github.io`, so Pages serves the shelf at `/games/` rather than under a `/repository/` prefix.
 
@@ -9,10 +9,11 @@ The site root is a redirect to the shelf, and the repository is published as `MH
 | # | Game | What it is | Facts |
 | --- | --- | --- | --- |
 | 01 | [**DEEP ATLAS**](games/deep-atlas/) | Geography rarity game — name the most obscure real place that fits the prompt | 7,970 places · 5 modes · 3 clocks · daily · party |
-| 02 | [**GP 2026**](games/gp26/) | Open-wheel, GT, prototype, hypercar, stock, rally and kart racing | 41 circuits · 9 cars · 2 rally stages · time trial · party |
-| 03 | [**TRACE**](games/trace/) | Circuit recognition — one unlabeled centerline, one name | 140 circuits · 10 championships · 3 difficulties · podium archive · daily · party |
+| 02 | [**GP 2026**](games/gp26/) | Open-wheel, GT, prototype, hypercar, stock, truck, rally and kart racing | 41 circuits · 10 cars · 2 rally stages · time trial · party |
+| 03 | [**BLIND RUN**](public/games/blind-run/) | Two-screen whiteout ski descent — skier in the fog, navigator with the map | 3 descents · 6-digit rooms · solo auto-nav · replay |
+| 04 | [**TRACE**](games/trace/) | Circuit recognition — one unlabeled centerline, one name | 140 circuits · 10 championships · 3 difficulties · podium archive · daily · party |
 
-All three share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. Scores, streaks and settings live in `localStorage`; private parties use a six-digit code over PeerJS, with no account and no server of ours.
+DEEP ATLAS, GP 2026 and TRACE share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. BLIND RUN is the odd one out — two players, two screens and a six-digit room code, with the skier in a fifteen-metre whiteout and the navigator reading the whole mountain. Scores, streaks and settings live in `localStorage`; private parties and rooms use a six-digit code over PeerJS, with no account and no server of ours.
 
 ## GP 2026
 
@@ -21,7 +22,8 @@ A racing simulator built with TypeScript, Vite and Three.js, shipped in the brow
 **Circuits and cars**
 
 - **41 real circuits plus two gravel rally stages** generated from GeoJSON outlines, with elevation, banking, kerbs, run-off, tyre walls, sponsor boards, marshal posts, camera cranes, flag poles, paddock awnings, start lights, a painted grid, rubbered-in racing line, grandstands and DRS zones.
-- **Nine car classes** with genuinely different physics and their own liveries:
+- **Monza rebuilt as a park circuit:** five gravel traps at Rettifilo, both Lesmos, Ascari and Parabolica with the barriers pushed out behind them, a continuous gravel apron, and 870 park trees, cypresses and umbrella pines behind the run-off.
+- **Ten car classes** with genuinely different physics and their own liveries:
   - **GP Hybrid** — 798 kg turbo-hybrid, maximum downforce.
   - **GP V10** — 760 kg high-revving V10, less aero, higher top speed; shares the 2026 open-wheel shell with the hybrid, scaled to its shorter wheelbase.
   - **GP Junior** — 620 kg entry formula, lower power and grip.
@@ -29,6 +31,7 @@ A racing simulator built with TypeScript, Vite and Three.js, shipped in the brow
   - **GP Prototype** — 1,030 kg closed-cockpit hybrid endurance prototype with high-downforce bodywork and ERS.
   - **GP Hypercar** — 1,450 kg road-based hybrid hypercar with active aero, wide bodywork and ERS.
   - **GP Stock** — 1,550 kg full-size stock car with a big rear wing, four-speed gearbox and mechanical grip.
+  - **GP Truck** — 2,450 kg Ford F-150-style pickup, rear-wheel drive with a six-speed automatic, a long wheelbase and a high centre of gravity.
   - **GP Rally** — 1,230 kg all-wheel-drive rally hatch with long-travel suspension for the gravel stages.
   - **GP Kart** — 175 kg direct-drive kart, single gear, 115 km/h and no DRS or ERS.
 
@@ -36,14 +39,14 @@ A racing simulator built with TypeScript, Vite and Three.js, shipped in the brow
 
 - **Driver Hub:** four routes — Race, Car, Time Trial and Multiplayer — with a local driver profile or guest identity and a live car showcase on the home screen.
 - **Car studio:** team and driver identity, paint, five livery patterns, race number, visor tint, aero package, wing angles, brake bias, differential, suspension, ride height and starting compound. The default livery is black and blue, and everything persists locally.
-- **Race builder:** choose the car, tune it in the studio, pick a circuit, then set weather, time of day, AI count (0, 5 or 9), AI difficulty, track-limit strictness and race flags before the standing start.
+- **Race builder:** choose the car, tune it in the studio, pick a circuit, then set weather, time of day, AI count (0, 5 or 9), AI difficulty, track-limit strictness, race distance (1–50 laps) and race flags before the standing start.
 - **Time Trial:** ideal conditions — dry, daylight, no AI, limits off — with the current car and circuit, plus a persistent best-lap ghost recorded at 20 Hz.
 - **Multiplayer:** host a private party and share a six-digit code, or join with one. The host launches the race with the party's circuit and car; every guest enters the same session, and lightweight car poses are relayed over PeerJS/WebRTC so party cars appear on track. Every member starts in a grid box of their own, and a guest's car is solid against yours rather than a ghost; authoritative race-state reconciliation is still not part of this build.
 
 **Driving**
 
 - **120 Hz fixed-step physics:** load-sensitive tyre grip, wet and gravel surface grip, tyre temperatures and wear, fuel burn, DRS, ERS, brake bias, differential, suspension and banked corners.
-- **Racecraft and contact:** pure-pursuit AI with braking-distance planning, traffic awareness, staggered start-lane holding, off-track recovery and stuck-car resets; two-circle capsule hitboxes, bodywork-aware barrier contact and a barrier at the visible edge of the run-off.
+- **Racecraft and contact:** pure-pursuit AI with braking-distance planning, a follow-the-leader cap that squeezes the field cleanly into the first braking zone, traffic awareness, staggered start-lane holding, off-track recovery and stuck-car resets; two-circle capsule hitboxes, bodywork-aware barrier contact and a barrier at the visible edge of the run-off.
 - **Standing starts:** five gantry lamps illuminate in sequence, hold red for an unpredictable beat, then go out together; the race clock starts on lights out. Every grid slot has its own painted box, and the field lines up on 8.4 m rows with the right-hand column staggered back.
 - **Pit stops:** Monza's pit entry, exit and box are explicitly calibrated; pit-lane ribbons stay outside the racing surface, with pit-box detection, speed limiter, tyre changes, wing and brake repairs.
 - **Weather:** wet sessions switch the field to wet tyres, add rain, diminish slick grip, lower AI pace and cool the tyres.
@@ -71,6 +74,15 @@ A self-contained geography rarity game at [`/games/deep-atlas/`](games/deep-atla
 
 The bundled database holds **7,970 places** — 195 countries, 5,082 cities, 1,060 rivers, 744 lakes, 627 peaks and 262 islands — and needs no API keys. The atlas is loaded after first paint, so the home screen appears from a small entry chunk while the geography tables stream in behind it. Day #1 is Monday 23 November, and the daily set rolls over at local midnight.
 
+## BLIND RUN
+
+A two-screen whiteout ski descent at [`/games/blind-run/`](public/games/blind-run/): one player skis, the other navigates, and neither can see what the other sees.
+
+- **Three descents** — FALL LINE, THE CHUTE and TIMBER — each with its own gradient, gate set, trees, rocks, jump and time limit.
+- **Two screens, one room:** the skier hosts and shares a six-digit code; the navigator joins from another device and sees the whole mountain while the skier sees about fifteen metres of fog.
+- **Solo auto-nav** for one player, plus a replay of every descent that shows the navigator's calls beside the run.
+- The whole game is one self-contained page in `public/games/blind-run/`; rooms connect over PeerJS, so there is no account and no server of ours.
+
 ## TRACE
 
 A circuit-recognition game at [`/games/trace/`](games/trace/): one unlabeled centerline, one name.
@@ -96,7 +108,7 @@ npm run build      # typecheck, then build every page into dist/
 npm run preview    # serve the built bundle
 ```
 
-All three games are separate Vite inputs, so one `npm run dev` serves the whole site:
+GP 2026, DEEP ATLAS and TRACE are separate Vite inputs, so one `npm run dev` serves the whole site; BLIND RUN is a single static page copied from `public/`.
 
 | Page | Dev URL |
 | --- | --- |
@@ -104,6 +116,7 @@ All three games are separate Vite inputs, so one `npm run dev` serves the whole 
 | GP 2026 | `http://127.0.0.1:5173/games/gp26/` |
 | DEEP ATLAS | `http://127.0.0.1:5173/games/deep-atlas/` |
 | TRACE | `http://127.0.0.1:5173/games/trace/` |
+| BLIND RUN | `http://127.0.0.1:5173/games/blind-run/` |
 
 The site root (`/`) is a redirect page to the shelf, matching GitHub Pages. The production bundle uses relative asset paths and is written to `dist/`.
 
@@ -122,7 +135,7 @@ npm run desktop:build
 
 `.github/workflows/deploy.yml` builds `dist/` and publishes it to GitHub Pages on every push to `main`, at **https://mh-studioz.github.io/**. The repository name is what gives the site the domain root, so Pages serves `/games/` instead of a repository prefix.
 
-The workflow needs **Settings → Pages → Source: GitHub Actions** once. It runs `npm ci`, `npm run build`, `actions/configure-pages`, then uploads `dist/` and deploys it. Because the whole site is one artifact, a push that only touches one game still rebuilds and redeploys all three.
+The workflow needs **Settings → Pages → Source: GitHub Actions** once. It runs `npm ci`, `npm run build`, `actions/configure-pages`, then uploads `dist/` and deploys it. Because the whole site is one artifact, a push that only touches one game still rebuilds and redeploys all four.
 
 Old `mh-studioz.github.io/apex-gp-2026/...` links, and bare `/deep-atlas/` links, return `public/404.html`, which forwards them to the matching new path (`/games/`, `/games/deep-atlas/`, `/games/gp26/` or `/assets/...`).
 
@@ -145,12 +158,12 @@ games/
   deep-atlas/   DEEP ATLAS page, its atlas data and source
   trace/        TRACE page, source, data/circuits.json and data/podiums.json
 scripts/        gen-trace-circuits.mjs (rebuilds the TRACE dataset)
-public/        circuits, car model, audio, share images and 404.html (old-link forwarder)
+public/        circuits, car model, audio, share images, the one-file BLIND RUN game and 404.html (old-link forwarder)
 ```
 
 ## Privacy
 
-There are no accounts, no analytics and no server. Names, settings, streaks, best runs and party identity are stored in the browser's `localStorage`. Party features open a PeerJS/WebRTC connection directly between the players' browsers, brokered by the public PeerJS signalling service; nothing is stored remotely.
+There are no accounts, no analytics and no server. Names, settings, streaks, best runs and party identity are stored in the browser's `localStorage`. Party features and BLIND RUN rooms open a PeerJS/WebRTC connection directly between the players' browsers, brokered by the public PeerJS signalling service; nothing is stored remotely.
 
 ## Credits
 
@@ -158,7 +171,7 @@ There are no accounts, no analytics and no server. Names, settings, streaks, bes
 - Car model: [“F1 2026 concept (polygon model)”](https://sketchfab.com/3d-models/f1-2026-concept-polygon-model-ea3bde709b1e4dc9b0ec8557d106ed42) by [Qvist_designs](https://sketchfab.com/Qvist_designs), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), sourced via [BadCodesGG/interactive-f1](https://github.com/BadCodesGG/interactive-f1).
 - Engine loop: OpenGameArt, CC0.
 - TRACE circuit outlines reuse the repository's GPS circuit data, plus hand-traced schematics for ovals, street courses and road courses the GeoJSON does not carry. Podium results are derived from Wikipedia's Formula One race classifications (CC BY-SA 4.0).
-- Everything else, including the procedural fallback car, the tyre-screech audio, the DEEP ATLAS place database and the TRACE outlines, was created for these projects.
+- Everything else, including the procedural fallback car, the tyre-screech audio, the DEEP ATLAS place database, the TRACE outlines and BLIND RUN, was created for these projects.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution.
 

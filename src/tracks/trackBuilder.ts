@@ -541,6 +541,19 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
   // the barrier on the shared edge, so ribbons never overlap each other.
   applyWidthTaper(samples, width, ds, surface === 'gravel' ? Math.max(runoff, 8) : runoff);
 
+  // Corner-specific gravel traps. The barrier moves out with the run-off so a
+  // car that misses the apex has room to slow down before it reaches a wall.
+  if (meta.runoffZones) {
+    for (const s of samples) {
+      let extra = 0;
+      for (const zone of meta.runoffZones) {
+        const d = uDistance(s.u, zone.at);
+        extra += zone.width * Math.exp(-(d * d) / (zone.spread * zone.spread));
+      }
+      if (extra > 0.25) s.barrier = Math.max(s.barrier, width / 2 + runoff + extra);
+    }
+  }
+
   const drsZones: DRSZone[] =
     surface === 'gravel'
       ? []

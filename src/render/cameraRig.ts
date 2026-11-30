@@ -51,7 +51,14 @@ export class CameraRig {
    * the grid row behind; it pulls in just enough to clear that car's nose and
    * eases back out as the gap opens. With nobody behind it never moves.
    */
-  update(dt: number, carPos: THREE.Vector3, heading: number, speed: number, clearBehind = Number.POSITIVE_INFINITY): void {
+  update(
+    dt: number,
+    carPos: THREE.Vector3,
+    heading: number,
+    speed: number,
+    clearBehind = Number.POSITIVE_INFINITY,
+    longCar = false,
+  ): void {
     const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
     const right = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading));
     const speedFov = 63 + Math.min(16, Math.abs(speed) * 0.18);
@@ -64,14 +71,19 @@ export class CameraRig {
 
     if (this.mode === 'chase') {
       const desired = new THREE.Vector3().copy(carPos);
-      desired.add(new THREE.Vector3(0, 2.72, 0));
-      const back = Math.min(7.4, Math.max(4.9, clearBehind - 3.2));
+      desired.add(new THREE.Vector3(0, longCar ? 3.5 : 2.72, 0));
+      // The pickup is nearly 6 m long; a car-sized 7.4 m camera sits almost on
+      // the tailgate and the bed fills the screen. Pull back and raise the eye
+      // so the whole truck and the road ahead stay in frame.
+      const back = longCar
+        ? Math.min(11.2, Math.max(9.0, clearBehind - 3.2))
+        : Math.min(7.4, Math.max(4.9, clearBehind - 3.2));
       desired.addScaledVector(forward, -back);
       const follow = 1 - Math.exp(-dt * 5.4);
       this.pos.lerp(desired, follow);
       const lookTarget = new THREE.Vector3().copy(carPos);
-      lookTarget.add(new THREE.Vector3(0, 0.75, 0));
-      lookTarget.addScaledVector(forward, 12);
+      lookTarget.add(new THREE.Vector3(0, longCar ? 1.05 : 0.75, 0));
+      lookTarget.addScaledVector(forward, longCar ? 14 : 12);
       this.look.lerp(lookTarget, 1 - Math.exp(-dt * 8));
       this.camera.fov += (speedFov - this.camera.fov) * Math.min(1, dt * 4);
     } else if (this.mode === 'interior' || this.mode === 'hood') {

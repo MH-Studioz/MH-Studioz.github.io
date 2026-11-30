@@ -761,13 +761,15 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
         color: track.night ? '#6b6d70' : '#c7bda9',
         roughness: 0.99,
       });
-  const apron = Math.max(1.4, track.runoff + 0.05);
   for (const side of [-1, 1]) {
     group.add(
       buildRibbon(
         track,
         (s) => {
           const edge = s.width / 2;
+          // Fill all the way to this sample's barrier so the corner gravel
+          // traps are visible and match where the physics wall actually is.
+          const apron = Math.max(1.4, s.barrier - edge + 0.05);
           return side > 0 ? [edge, edge + apron] : [-edge - apron, -edge];
         },
         -0.005,

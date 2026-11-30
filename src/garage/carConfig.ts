@@ -11,6 +11,7 @@ export type CarClass =
   | 'prototype'
   | 'hypercar'
   | 'stock'
+  | 'truck'
   | 'rally'
   | 'kart';
 export type CarCategory = 'open-wheel' | 'gt' | 'prototype' | 'kart';
@@ -23,6 +24,7 @@ export const CAR_CLASS_ORDER: CarClass[] = [
   'prototype',
   'hypercar',
   'stock',
+  'truck',
   'rally',
   'kart',
 ];
@@ -276,6 +278,40 @@ export const CAR_CLASSES: Record<CarClass, CarClassSpec> = {
     collisionHalfLength: 2.46,
     collisionHalfWidth: 1.13,
     collisionCenterZ: 0.04,
+  },
+  truck: {
+    id: 'truck',
+    label: 'GP Truck',
+    short: 'TRK',
+    blurb: 'Ford F-150 pickup · 2,450 kg · rear-wheel drive',
+    category: 'gt',
+    categoryLabel: 'TRUCK',
+    mass: 2450,
+    grip: 1.02,
+    aero: 0.16,
+    drag: 1.9,
+    wheelbase: 3.7,
+    trackWidth: 1.72,
+    cgHeight: 0.66,
+    yawInertia: 4200,
+    wheelRadius: 0.42,
+    brakeDecel: 24,
+    steerScale: 1.15,
+    fuelCapacity: 98,
+    fuelDensity: 0.745,
+    // First is deliberately short relative to second: with a 1.48 spread the
+    // automatic dropped back into 1st just below its upshift point and hunted
+    // between the two gears at 80 km/h instead of pulling through the box.
+    gearRatios: [3.7, 2.3, 1.65, 1.25, 1.0, 0.82],
+    finalDrive: 3.55,
+    maxRpm: 6500,
+    idleRpm: 700,
+    torquePeak: 780,
+    drs: false,
+    ers: false,
+    collisionHalfLength: 2.95,
+    collisionHalfWidth: 1.02,
+    collisionCenterZ: 0,
   },
   rally: {
     id: 'rally',

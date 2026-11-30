@@ -25,7 +25,7 @@ function paletteFor(track: TrackData): Palette {
   const key = `${track.id} ${track.name} ${track.location}`.toLowerCase();
   if (/(vegas|bahrain|sakhir|jeddah|lusail|qatar|abu dhabi|yas marina)/.test(key)) return 'desert';
   if (/(monaco|singapore|baku|miami|las vegas|madrid)/.test(key)) return 'urban';
-  if (/(spa|zandvoort|austria|spielberg|nurburg|mugello|imola|portim)/.test(key)) return 'forest';
+  if (/(spa|zandvoort|austria|spielberg|nurburg|mugello|imola|portim|monza|autodromo nazionale)/.test(key)) return 'forest';
   return 'park';
 }
 
@@ -316,16 +316,27 @@ function addScenery(group: THREE.Group, track: TrackData, palette: Palette): voi
   const bushes: THREE.Matrix4[] = [];
   const hills: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
-  const count = palette === 'forest' ? 320 : 240;
+  const monza = /monza/i.test(`${track.name} ${track.location}`);
+  // Monza is a park circuit: pack the Royal Park with trees instead of the
+  // sparse ring used by the other permanent tracks.
+  const count = monza ? 620 : palette === 'forest' ? 420 : 260;
+  const clearOfTrack = (x: number, z: number): boolean => {
+    for (let k = 0; k < samples.length; k += 4) {
+      const p = samples[k].pos;
+      if (Math.hypot(p.x - x, p.z - z) < 9) return false;
+    }
+    return true;
+  };
   for (let i = 0; i < count; i++) {
     const sample = samples[Math.floor(rng() * samples.length)];
     const side = rng() < 0.5 ? -1 : 1;
     // Keep the treeline behind the barriers and the grandstands, not in the
     // run-off area where trunks used to poke through the walls.
-    const offset = sample.barrier + 10 + rng() * 86;
+    const offset = sample.barrier + (monza ? 8 : 10) + rng() * (monza ? 130 : 86);
     const x = sample.pos.x + sample.right.x * side * offset;
     const z = sample.pos.z + sample.right.z * side * offset;
     if (Math.hypot(x - center.x, z - center.z) > size * 1.6) continue;
+    if (!clearOfTrack(x, z)) continue;
     const h = 4 + rng() * 8;
     const groundY = sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06;
     dummy.position.set(x, groundY + h * 0.25, z);
@@ -353,6 +364,60 @@ function addScenery(group: THREE.Group, track: TrackData, palette: Palette): voi
     new THREE.MeshStandardMaterial({ color: '#31502b', roughness: 0.95 }),
     bushes,
   );
+
+  if (monza) {
+    // Tall cypress rows and umbrella pines: the two silhouettes that make the
+    // Royal Park read as Monza from any camera angle.
+    const cypress: THREE.Matrix4[] = [];
+    const pineTrunks: THREE.Matrix4[] = [];
+    const pineCrowns: THREE.Matrix4[] = [];
+    for (let i = 0; i < 180; i++) {
+      const sample = samples[Math.floor(rng() * samples.length)];
+      const side = rng() < 0.5 ? -1 : 1;
+      const offset = sample.barrier + 6 + rng() * 46;
+      const x = sample.pos.x + sample.right.x * side * offset;
+      const z = sample.pos.z + sample.right.z * side * offset;
+      if (Math.hypot(x - center.x, z - center.z) > size * 1.5) continue;
+      if (!clearOfTrack(x, z)) continue;
+      const h = 9 + rng() * 8;
+      const groundY = sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06;
+      dummy.position.set(x, groundY + h * 0.5, z);
+      dummy.rotation.set(0, rng() * Math.PI, 0);
+      dummy.scale.set(h * 0.19, h, h * 0.19);
+      dummy.updateMatrix();
+      cypress.push(dummy.matrix.clone());
+    }
+    for (let i = 0; i < 70; i++) {
+      const sample = samples[Math.floor(rng() * samples.length)];
+      const side = rng() < 0.5 ? -1 : 1;
+      const offset = sample.barrier + 10 + rng() * 55;
+      const x = sample.pos.x + sample.right.x * side * offset;
+      const z = sample.pos.z + sample.right.z * side * offset;
+      if (Math.hypot(x - center.x, z - center.z) > size * 1.5) continue;
+      if (!clearOfTrack(x, z)) continue;
+      const h = 12 + rng() * 9;
+      const groundY = sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06;
+      dummy.position.set(x, groundY + h * 0.32, z);
+      dummy.rotation.set(0, rng() * Math.PI, 0);
+      dummy.scale.set(0.5, h * 0.64, 0.5);
+      dummy.updateMatrix();
+      pineTrunks.push(dummy.matrix.clone());
+      dummy.position.set(x, groundY + h * 0.78, z);
+      dummy.scale.set(h * 0.62, h * 0.24, h * 0.62);
+      dummy.updateMatrix();
+      pineCrowns.push(dummy.matrix.clone());
+    }
+    const darkLeaf = new THREE.MeshStandardMaterial({ color: '#17351f', roughness: 0.96 });
+    addInstanced(group, new THREE.ConeGeometry(0.5, 1, 5), darkLeaf, cypress, true);
+    addInstanced(group, new THREE.CylinderGeometry(0.16, 0.24, 1, 5), trunkMat, pineTrunks, true);
+    addInstanced(
+      group,
+      new THREE.SphereGeometry(1, 8, 6),
+      new THREE.MeshStandardMaterial({ color: '#2c4a28', roughness: 0.95 }),
+      pineCrowns,
+      true,
+    );
+  }
   const hillMat = new THREE.MeshStandardMaterial({ color: '#3d5237', roughness: 1, flatShading: true });
   for (let i = 0; i < 12; i++) {
     const angle = (i / 12) * Math.PI * 2 + rng() * 0.2;
@@ -484,7 +549,7 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
   sun.shadow.camera.bottom = -shadowSize;
   sun.shadow.camera.near = 10;
   sun.shadow.camera.far = 900;
-  sun.shadow.mapSize.set(1536, 1536);
+  sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.bias = -0.0006;
   group.add(sun);
   group.add(sun.target);

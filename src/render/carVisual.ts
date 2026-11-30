@@ -483,6 +483,8 @@ export class CarVisual {
       this.buildHypercar();
     } else if (this.config.carClass === 'stock') {
       this.buildStock();
+    } else if (this.config.carClass === 'truck') {
+      this.buildTruck();
     } else if (category === 'gt') {
       this.buildGT();
     } else if (category === 'prototype') {
@@ -1578,6 +1580,152 @@ export class CarVisual {
     this.addWheelRig(root, false, -0.9, -1.5, 0.38, 0.38);
     this.addWheelRig(root, false, 0.9, -1.5, 0.38, 0.38);
     this.addHelmet(0, 1.5, -0.26);
+  }
+
+  /** Ford F-150-style full-size pickup: crew cab, long bed, big grille. */
+  private buildTruck(): void {
+    this.usingGlb = false;
+    this.modelScale = 1;
+    this.mergeAfterBuild = true;
+    const root = new THREE.Group();
+    this.modelRoot = root;
+    this.group.add(root);
+
+    const bodyMat = this.getMaterial('body');
+    const accentMat = this.getMaterial('accent');
+    const secondaryMat = this.getMaterial('secondary');
+    const carbonMat = this.getMaterial('carbon');
+    const metalMat = this.getMaterial('metal');
+    const glassMat = glassMaterial('truck', '#0d151b', 0.18, 0.5, 0.88);
+
+    // Chassis, lower body and a long flat hood.
+    const frame = new THREE.Mesh(new RoundedBoxGeometry(1.9, 0.2, 5.55, 2, 0.05), carbonMat);
+    frame.position.set(0, 0.5, 0);
+    root.add(frame);
+    const lower = new THREE.Mesh(new RoundedBoxGeometry(2.04, 0.62, 5.4, 3, 0.12), bodyMat);
+    lower.position.set(0, 0.8, 0);
+    root.add(lower);
+    const hood = new THREE.Mesh(new RoundedBoxGeometry(1.92, 0.24, 1.55, 3, 0.07), bodyMat);
+    hood.position.set(0, 1.1, 1.8);
+    root.add(hood);
+    const nose = new THREE.Mesh(taperedBoxGeometry(1.98, 1.86, 0.5, 0.34, 0.62), bodyMat);
+    nose.position.set(0, 1.02, 2.62);
+    root.add(nose);
+
+    // Front fascia: dark grille with chrome bars, headlights and bumper.
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.36, 0.05), carbonMat);
+    grille.position.set(0, 0.96, 2.9);
+    root.add(grille);
+    for (let bar = 0; bar < 3; bar++) {
+      const chrome = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.04, 0.035), metalMat);
+      chrome.position.set(0, 0.84 + bar * 0.12, 2.925);
+      root.add(chrome);
+    }
+    for (const side of [-1, 1]) {
+      const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.17, 0.05), this.lightMaterial('head'));
+      headlight.position.set(side * 0.74, 1.08, 2.9);
+      root.add(headlight);
+      const fog = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.1, 0.04), this.lightMaterial('drl'));
+      fog.position.set(side * 0.76, 0.68, 2.93);
+      root.add(fog);
+    }
+    const frontBumper = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.2, 0.2, 2, 0.04), metalMat);
+    frontBumper.position.set(0, 0.6, 2.94);
+    root.add(frontBumper);
+
+    // Crew cab with a near-vertical screen and a flat roof.
+    const cab = new THREE.Mesh(taperedBoxGeometry(1.96, 2.0, 0.9, 0.84, 2.15), bodyMat);
+    cab.position.set(0, 1.6, 0.35);
+    root.add(cab);
+    const roof = new THREE.Mesh(new RoundedBoxGeometry(1.92, 0.09, 1.98, 3, 0.04), bodyMat);
+    roof.position.set(0, 2.06, 0.3);
+    root.add(roof);
+    const windscreen = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.52, 0.045), glassMat);
+    windscreen.position.set(0, 1.76, 1.39);
+    windscreen.rotation.x = -0.34;
+    root.add(windscreen);
+    for (const side of [-1, 1]) {
+      const window = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.42, 1.66), glassMat);
+      window.position.set(side * 0.995, 1.77, 0.25);
+      root.add(window);
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.46, 0.07), secondaryMat);
+      pillar.position.set(side * 1.0, 1.76, -0.42);
+      root.add(pillar);
+      const mirror = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.15, 0.1, 2, 0.03), bodyMat);
+      mirror.position.set(side * 1.12, 1.63, 1.18);
+      root.add(mirror);
+      root.add(
+        tubeBetween(
+          new THREE.Vector3(side * 1.0, 1.56, 1.2),
+          new THREE.Vector3(side * 1.12, 1.6, 1.18),
+          0.022,
+          carbonMat,
+        ),
+      );
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.06, 0.26), accentMat);
+      handle.position.set(side * 1.025, 1.34, 0.42);
+      root.add(handle);
+      const rearHandle = handle.clone();
+      rearHandle.position.z = -0.55;
+      root.add(rearHandle);
+      const step = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.09, 1.9), metalMat);
+      step.position.set(side * 1.02, 0.55, 0.05);
+      root.add(step);
+    }
+    const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.42, 0.045), glassMat);
+    rearGlass.position.set(0, 1.76, -0.79);
+    rearGlass.rotation.x = 0.22;
+    root.add(rearGlass);
+
+    // Long bed with tall sides, dark liner and tailgate.
+    const bedFloor = new THREE.Mesh(new THREE.BoxGeometry(1.84, 0.08, 2.02), carbonMat);
+    bedFloor.position.set(0, 1.02, -1.78);
+    root.add(bedFloor);
+    for (const side of [-1, 1]) {
+      const wall = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.5, 2.04, 2, 0.04), bodyMat);
+      wall.position.set(side * 0.96, 1.3, -1.78);
+      root.add(wall);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 2.06), accentMat);
+      rail.position.set(side * 0.99, 1.57, -1.78);
+      root.add(rail);
+    }
+    const bedFront = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.5, 0.09), bodyMat);
+    bedFront.position.set(0, 1.3, -0.75);
+    root.add(bedFront);
+    const tailgate = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.5, 0.09), bodyMat);
+    tailgate.position.set(0, 1.3, -2.8);
+    root.add(tailgate);
+    const tailgateTrim = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.16, 0.02), metalMat);
+    tailgateTrim.position.set(0, 1.32, -2.855);
+    root.add(tailgateTrim);
+    for (const side of [-1, 1]) {
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.34, 0.05), this.lightMaterial('tail'));
+      tail.position.set(side * 0.82, 1.18, -2.85);
+      root.add(tail);
+    }
+    const rearBumper = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.2, 0.2, 2, 0.04), metalMat);
+    rearBumper.position.set(0, 0.6, -2.94);
+    root.add(rearBumper);
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.22, 10), metalMat);
+    exhaust.rotation.x = Math.PI / 2;
+    exhaust.position.set(0.62, 0.46, -2.92);
+    root.add(exhaust);
+
+    // Fender flares and the four big pickup wheels.
+    for (const side of [-1, 1]) {
+      for (const z of [1.85, -1.85]) {
+        const flare = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.24, 1.16, 3, 0.06), secondaryMat);
+        flare.position.set(side * 1.01, 0.98, z);
+        root.add(flare);
+      }
+      const badge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.1, 0.7), accentMat);
+      badge.position.set(side * 1.03, 1.05, 0.95);
+      root.add(badge);
+    }
+    this.addWheelRig(root, true, -0.92, 1.85, 0.36, 0.42);
+    this.addWheelRig(root, true, 0.92, 1.85, 0.36, 0.42);
+    this.addWheelRig(root, false, -0.92, -1.85, 0.36, 0.42);
+    this.addWheelRig(root, false, 0.92, -1.85, 0.36, 0.42);
   }
 
   private buildKart(): void {

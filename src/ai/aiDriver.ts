@@ -112,6 +112,8 @@ export class AIDriver {
   private stuckTimer = 0;
   private offTimer = 0;
   private reverseCooldown = 0;
+  /** Continuous seconds spent beached off the track and barely moving. */
+  private beachedTimer = 0;
   private mistakesEnabled = true;
   /** Rate-limited steering command, so the wheel cannot go lock-to-lock. */
   private steerOutput = 0;
@@ -143,7 +145,13 @@ export class AIDriver {
     const carClass = car.config.carClass;
     this.classPace = 1 - car.wetness * 0.08;
     const surface = car.track.surface === 'gravel' ? 0.82 : 1;
-    this.latMu = CAR_CLASSES[carClass].grip * 1.42 * surface * (1 - car.wetness * 0.16);
+    // The 1.42 allowance covers the tyre peak plus the downforce the closed and
+    // open-wheel classes carry. A kart has no wing at all, so that factor made
+    // every kart corner target 19% too fast: it arrived at the Monza chicanes
+    // over the limit and slid into the gravel.
+    const tyrePeak =
+      carClass === 'kart' ? 1.0 : carClass === 'truck' ? 1.15 : 1.42;
+    this.latMu = CAR_CLASSES[carClass].grip * tyrePeak * surface * (1 - car.wetness * 0.16);
     const aero = computeAero(
       {
         aeroPackage: car.config.livery.aero,
@@ -166,7 +174,9 @@ export class AIDriver {
         ? 30
         : carClass === 'stock'
           ? 80
-          : carClass === 'gt'
+          : carClass === 'truck'
+            ? 60
+            : carClass === 'gt'
             ? 78
             : carClass === 'junior'
               ? 76
@@ -216,14 +226,19 @@ export class AIDriver {
       profile[i] = v > 55 ? v * 0.96 : v;
     }
 
+    const classBrake = CAR_CLASSES[this.car.config.carClass].brakeDecel;
     for (let pass = 0; pass < 2; pass++) {
       for (let k = 0; k < n; k++) {
         const i = n - 1 - k;
         const next = (i + 1) % n;
         const vNext = profile[next];
         const q = 0.5 * AIR_DENSITY * vNext * vNext;
-        const decel =
+        const tyreDecel =
           this.latMu * (GRAVITY + (q * this.cla) / this.mass) * 0.94 + (q * this.cda) / this.mass;
+        // Do not plan on more braking than the car can actually use. A kart's
+        // nominal brake figure is well above what its small tyres can put down,
+        // so the old profile only started braking at the corner.
+        const decel = Math.min(tyreDecel, classBrake * 0.6);
         const limit = Math.sqrt(vNext * vNext + 2 * Math.max(4, decel) * ds);
         if (profile[i] > limit) profile[i] = limit;
       }
@@ -252,7 +267,12 @@ export class AIDriver {
   private lineOffset(index: number): number {
     const n = this.track.samples.length;
     const sample = this.track.samples[index];
-    const limit = sample.width * 0.36;
+    // On a straight do not chase the line all the way to the edge. Monza's
+    // start straight line sits 4.9 m off centre on a 13 m road, and running
+    // that close at 200+ km/h put a wheel on the grass whenever the car moved
+    // a fraction; corners still use the full corridor.
+    const straight = Math.abs(sample.curvature) < 0.004;
+    const limit = sample.width * (straight ? 0.22 : 0.36);
     return clamp(this.track.racingLine.offsets[index % n] * 0.85 + this.avoidOffset * limit, -limit, limit);
   }
 
@@ -274,6 +294,7 @@ export class AIDriver {
     this.stuckTimer = 0;
     this.offTimer = 0;
     this.reverseCooldown = 0;
+    this.beachedTimer = 0;
     this.steerOutput = 0;
     this.avoidOffset = 0;
     this.avoidOffsetDelta = 0;
@@ -284,19 +305,35 @@ export class AIDriver {
   }
 
   update(dt: number, opponents: RaceCar[]): DriverInput {
+    const car = this.car;
+    const speed = Math.abs(car.vx);
     this.raceTimer += dt;
     this.decisionTimer -= dt;
     this.overtakeTimer = Math.max(0, this.overtakeTimer - dt);
     this.mistakeTimer = Math.max(0, this.mistakeTimer - dt);
     this.launchTimer = Math.max(0, this.launchTimer - dt);
+    if (this.state === 'reverse') this.reverseTimer -= dt;
+    // Recovery timers used to advance only on the 30 Hz decision tick while
+    // being fed the 120 Hz frame dt, so a beached car waited four times as long
+    // as intended before it tried to reverse and spent the rest of the race
+    // parked in the gravel. Advance them on every physics step.
+    this.reverseCooldown = Math.max(0, this.reverseCooldown - dt);
+    this.offTimer = car.offTrack ? this.offTimer + dt : 0;
+    this.beachedTimer = car.offTrack && speed < 4 ? this.beachedTimer + dt : 0;
+    // A standing start is not a stuck car: every grid box waits up to a second
+    // for its reaction time before the throttle opens. With the timers now on
+    // real seconds, counting that hold put the slowest starters straight into
+    // reverse on the grid.
+    this.stuckTimer =
+      speed < 2.2 && this.raceTimer > 2.5
+        ? this.stuckTimer + dt
+        : Math.max(0, this.stuckTimer - dt * 2);
     if (this.decisionTimer > 0) return this.cachedInput;
     this.decisionTimer = 1 / 30;
 
-    const car = this.car;
     const track = this.track;
     const n = track.samples.length;
     const ds = this.ds;
-    const speed = Math.abs(car.vx);
     const index = car.index;
     const pace = this.paceFactor();
     if (this.gridLane === null) {
@@ -319,7 +356,6 @@ export class AIDriver {
 
     // ------- recovery: reverse out, then rejoin under power ---------------
     if (this.state === 'reverse') {
-      this.reverseTimer -= dt;
       const ahead = track.samples[(index + Math.max(2, Math.round(12 / ds))) % n];
       const toRoad = Math.atan2(ahead.pos.x - car.pos.x, ahead.pos.z - car.pos.z);
       const err = wrapAngle(toRoad - car.heading);
@@ -338,14 +374,26 @@ export class AIDriver {
       return this.cachedInput;
     }
 
-    this.reverseCooldown = Math.max(0, this.reverseCooldown - dt);
-    this.offTimer = car.offTrack ? this.offTimer + dt : 0;
-    this.stuckTimer = speed < 2.2 ? this.stuckTimer + dt : Math.max(0, this.stuckTimer - dt * 2);
+    if (this.beachedTimer > 6) {
+      // A car wedged between the grass and a pit wall can rock between forward
+      // and reverse until the race ends. Six seconds is long enough for the
+      // normal recovery to work; after that, put it back on the road the way a
+      // marshal would, instead of leaving it parked for the rest of the race.
+      this.beachedTimer = 0;
+      this.state = 'race';
+      this.reverseTimer = 0;
+      this.reverseCooldown = 1;
+      this.stuckTimer = 0;
+      this.offTimer = 0;
+      car.resetToTrack();
+      this.cachedInput = { throttle: 0, brake: 0, steer: 0 };
+      return this.cachedInput;
+    }
     const canReverse = this.reverseCooldown <= 0;
     const beached = canReverse && car.offTrack && this.offTimer > 1.8 && speed < 9;
     const trackHeading = Math.atan2(car.sample.tangent.x, car.sample.tangent.z);
     const facingWrong = canReverse && Math.abs(wrapAngle(trackHeading - car.heading)) > 1.9 && speed < 6;
-    if ((canReverse && this.stuckTimer > 1.7) || beached || facingWrong) {
+    if ((canReverse && this.stuckTimer > 2.0) || beached || facingWrong) {
       this.stuckTimer = 0;
       this.offTimer = 0;
       this.state = 'reverse';
@@ -373,6 +421,9 @@ export class AIDriver {
     // ------- avoidance (simplix Runaround) --------------------------------
     let closing: RaceCar | null = null;
     let closest = 60;
+    let closestSide = 99;
+    let closestForward = 0;
+    let alongside = false;
     for (const other of opponents) {
       if (other === car) continue;
       const dx = other.pos.x - car.pos.x;
@@ -382,7 +433,28 @@ export class AIDriver {
       const side = Math.abs(Math.cos(car.heading) * dx - Math.sin(car.heading) * dz);
       if (forward > 0.5 && dist < closest && side < 3.2) {
         closest = dist;
+        closestSide = side;
+        closestForward = forward;
         closing = other;
+      }
+      if (Math.abs(forward) < 8 && side > 0.2 && side < car.collisionHalfWidth + other.collisionHalfWidth + 0.9) {
+        alongside = true;
+      }
+    }
+
+    // Follow-the-leader speed cap. Braking only for a car that is closing was
+    // not enough: when the whole field arrives at a chicane together the
+    // follower still aims at its own corner speed and runs into the gearbox
+    // ahead. Cap the target to the leader's speed plus the gap so the queue
+    // compresses smoothly instead of concertinaing into a spin.
+    if (closing) {
+      const sameLane =
+        closestSide < car.collisionHalfWidth + closing.collisionHalfWidth * 0.85 &&
+        closestForward > car.collisionHalfLength * 0.7;
+      if (sameLane && closest < 30) {
+        const bumperGap = closest - car.collisionHalfLength - closing.collisionHalfLength;
+        const followLimit = closing.speed + Math.max(0, bumperGap - 2.5) * 0.9;
+        targetSpeed = Math.min(targetSpeed, Math.max(5, followLimit));
       }
     }
 
@@ -404,7 +476,16 @@ export class AIDriver {
       // The grid-lane hold suppresses the lane change, not the following brake:
       // skipping both let every car in a column drive straight into the one in
       // front of it, which was the stock-class first-corner pile-up.
-      const wantPass = !holdingGridLane && (closingSpeed > 1.5 || (closest < 10 && closingSpeed > 0.5));
+      // No lane-change passes in a braking zone. At Monza the whole v10 field
+      // arrived at the first chicane within a second of each other and every
+      // car tried to out-brake the one ahead, fanning four-wide and putting
+      // half the field in the gravel. Queue up and follow until the corner is
+      // done.
+      const inBrakeZone = targetSpeed < 50;
+      const wantPass =
+        !holdingGridLane &&
+        !inBrakeZone &&
+        (closingSpeed > 1.5 || (closest < 10 && closingSpeed > 0.5));
       if (wantPass) {
         // Move just far enough to clear the car ahead. Prefer the side the
         // passer is already on: crossing the other car's nose at 220 km/h was
@@ -430,15 +511,21 @@ export class AIDriver {
       // Follow at a real gap instead of waiting for the bumper to touch. A time
       // gap avoids braking for a car that is merely sitting 8 m ahead at the
       // same speed, which is exactly what the grid does for the first seconds.
-      if (closingSpeed > 0.2 || closest < 5) {
+      // A car alongside in the next lane is not a reason to slow down. The
+      // close-gap brake used centre distance only, so a pass at 2.5 m lateral
+      // and half a metre ahead put the pole car on the brakes at 110 km/h and
+      // dropped it into the pack. Only brake for a car actually in this lane.
+      const sameLane =
+        closestSide < car.collisionHalfWidth + 0.45 && closestForward > car.collisionHalfLength * 0.8;
+      if (closingSpeed > 0.2 || (sameLane && closest < 5)) {
         const ttc = closest / Math.max(0.5, closingSpeed);
         if (closingSpeed > 0.2 && ttc < 0.7) trafficBrake = 0.45;
         else if (closingSpeed > 0.2 && ttc < 1.4) trafficBrake = 0.2;
         // A five-metre gap at 20 km/h is a grid box, not a reason to brake.
         // The old unconditional close-gap brake had the whole stock field
         // leaning on each other at 20 km/h for the first half of the straight.
-        else if (closest < 5 && car.speed > 15) trafficBrake = 0.2;
-        else if (closest < 7 && car.speed > 15) trafficBrake = 0.1;
+        else if (sameLane && closest < 5 && car.speed > 15) trafficBrake = 0.2;
+        else if (sameLane && closest < 7 && car.speed > 15) trafficBrake = 0.1;
       }
     }
     if (holdingGridLane) {
@@ -488,14 +575,31 @@ export class AIDriver {
       const blend = clamp((startT - gridHold) / 1.5, 0, 1);
       aimOffset = lane * (1 - blend) + aimOffset * blend;
     }
+    if (alongside && startT < 12) {
+      // A car alongside on the run to the first corner: hold the lane instead
+      // of converging on the racing line. Both columns aimed at the same 4 m
+      // offset and rubbed door to door at 100 km/h while the pack was still
+      // tight; keeping the current lateral until the road clears lets one of
+      // them pull ahead first.
+      aimOffset = clamp(car.lateral, -car.sample.width * 0.36, car.sample.width * 0.36);
+    }
     if (this.aimOverride !== null) aimOffset = this.aimOverride;
     // Edge guard: if the car is already drifting to the outside of the road,
     // pull the target back towards the middle so there is something to chase
     // before the white line arrives.
     const halfWidth = car.sample.width * 0.5;
-    if (Math.abs(car.lateral) > halfWidth * 0.62) {
+    const edgeMargin = Math.abs(car.lateral) - halfWidth * 0.62;
+    if (edgeMargin > 0) {
       const inward = car.lateral > 0 ? -1 : 1;
-      aimOffset = clamp(aimOffset + inward * halfWidth * 0.34, -car.sample.width * 0.36, car.sample.width * 0.36);
+      // Nudge the target back in proportion to how far over the margin the car
+      // is. A fixed 0.34 * halfWidth step (2.2 m at Monza) snapped the aim
+      // across the road the instant the guard switched on, and the field wove
+      // down the straight as the target jumped in and out of the margin.
+      aimOffset = clamp(
+        aimOffset + inward * Math.min(1.4 * edgeMargin + 0.15, halfWidth * 0.5),
+        -car.sample.width * 0.36,
+        car.sample.width * 0.36,
+      );
     }
     const aimX = aim.pos.x + aim.right.x * aimOffset;
     const aimZ = aim.pos.z + aim.right.z * aimOffset;
@@ -615,10 +719,32 @@ export class AIDriver {
     // AI kept its foot in it and did donuts at 20 km/h while the field left;
     // lift, point the nose down the road and let the tyres hook up again.
     const headingOff = wrapAngle(trackHeading - car.heading);
-    if (Math.abs(headingOff) > 0.55 && !car.offTrack && !car.inPitLane) {
-      steer = clamp(headingOff * 2.2 - car.yawRate * 0.25, -1, 1);
-      throttle = Math.min(throttle, speed > 12 ? 0.35 : 0.6);
-      brake = Math.max(brake, speed > 14 ? 0.15 : 0);
+    // A big heading error against the track tangent is normal through a chicane;
+    // what marks a slide is the car travelling sideways. The old branch fired at
+    // 0.55 rad of tangent error at racing speed and answered with full lock,
+    // which turned a small slide into a spin and a barrier hit in the faster
+    // classes. Watch the body slip instead: countersteer with the direction of
+    // travel and get off the power before the rear tyres let go completely.
+    // Holding full throttle through a 100 km/h side rub was what sent both cars
+    // in a pair off the road.
+    const bodySlip = Math.atan2(car.vy, Math.max(1, Math.abs(car.vx)));
+    const slipAbs = Math.abs(bodySlip);
+    if (slipAbs > 0.1 && !car.offTrack && !car.inPitLane) {
+      steer = clamp(steer + clamp(bodySlip * 2, -0.5, 0.5), -1, 1);
+      // Only lift once the car is properly sideways. Cutting power at 0.16 rad
+      // made a kart pack brake mid-chicane and concertina into one pile.
+      if (slipAbs > 0.22) {
+        throttle = Math.min(throttle, speed > 10 ? 0.2 : 0.55);
+        brake = Math.max(brake, 0.06);
+      }
+      if (slipAbs > 0.45) {
+        throttle = 0;
+        brake = Math.max(brake, speed > 15 ? 0.25 : 0.1);
+      }
+    } else if (Math.abs(headingOff) > 1.25 && speed < 12 && !car.offTrack && !car.inPitLane) {
+      // Facing the wrong way at walking pace: turn the nose back to the road.
+      steer = clamp(headingOff * 1.4, -0.9, 0.9);
+      throttle = Math.min(throttle, 0.6);
     }
 
     if (this.mistakesEnabled && this.mistakeTimer <= 0 && Math.random() < 0.0007) {

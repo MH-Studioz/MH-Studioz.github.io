@@ -190,7 +190,14 @@ export class RaceRenderer {
     }
     const player = cars[playerIndex];
     if (player) {
-      this.rig.update(dt, player.pos, player.heading, player.speed, this.clearanceBehind(player, cars, playerIndex));
+      this.rig.update(
+        dt,
+        player.pos,
+        player.heading,
+        player.speed,
+        this.clearanceBehind(player, cars, playerIndex),
+        player.config.carClass === 'truck',
+      );
       this.rig.addShake(player.impactPulse * 0.5);
       if (this.rain) {
         // Keep the rain volume around the car and let it fall.

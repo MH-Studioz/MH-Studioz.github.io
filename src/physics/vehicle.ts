@@ -784,7 +784,10 @@ export class RaceCar {
       if (this.gear < gearCount && (roadRpm > upshiftRpm || atLimiter)) {
         this.gear++;
         this.shiftCooldown = 0.09;
-      } else if (this.gear > 1 && roadRpm < spec.maxRpm * 0.68) {
+      } else if (
+        this.gear > 1 &&
+        roadRpm < spec.maxRpm * (spec.mass > 2000 ? 0.5 : 0.68)
+      ) {
         // Refuse a downshift that would put the engine over its rev limit. The
         // stock car's tall 4-speed would otherwise drop from 2nd to 1st, have
         // its driven wheels clamped by 1st's rev limit, and hunt there forever.
@@ -853,8 +856,12 @@ export class RaceCar {
     // the launch force pushed it to 2.56 m/s, the low-speed tyre model produced
     // a negative rear slip and dragged it back, and it sat at 9 km/h forever.
     const launchSpeed = Math.abs(this.vx);
+    // A 2.45 t pickup cannot hand over from the launch assist to the tyre
+    // model at 5 m/s the way a 1.5 t car can: it settles exactly on the
+    // cut-off at 18 km/h. Hold the assist until 12 m/s for the heavy classes.
+    const launchCutoff = spec.mass > 2000 ? 12 : 5.0;
     const standingStart =
-      !this.input.reverse && this.throttle > 0.05 && launchSpeed < 5.0;
+      !this.input.reverse && this.throttle > 0.05 && launchSpeed < launchCutoff;
     // Clutch-type limited-slip differential: the rear wheels resist turning at
     // different speeds, so the loaded wheel receives the torque the spinning
     // one cannot use instead of both rears being driven independently. The
@@ -949,7 +956,7 @@ export class RaceCar {
       // move. Once the car is rolling the tyre model takes over again.
       const launching = standingStart && wheelDriven;
       if (launching) {
-        const launchBlend = clamp((5.0 - launchSpeed) / 2.5, 0, 1);
+        const launchBlend = clamp((launchCutoff - launchSpeed) / (launchCutoff * 0.5), 0, 1);
         fxTyre = Math.max(fxTyre, clamp(drivePerWheel, 0, gripForce) * launchBlend);
       }
 
@@ -1022,7 +1029,10 @@ export class RaceCar {
     const speedNow = Math.hypot(worldX, worldZ);
     const roadDrag =
       0.013 * mass * GRAVITY +
-      (this.offTrack ? 2400 : 0) +
+      // Grass drag has to scale with the car, not sit at a fixed 2.4 kN: that
+      // number is about right for a 1.5 t stock car, but a 175 kg kart only
+      // makes ~600 N in reverse and could never climb out of the gravel again.
+      (this.offTrack ? Math.min(2400, mass * 2) : 0) +
       (gravel && !this.offTrack ? mass * 1.15 : 0) +
       this.damage.suspension * 240 * this.damageScale() +
       this.aeroState.drag;

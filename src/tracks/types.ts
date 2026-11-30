@@ -46,6 +46,8 @@ export interface TrackMeta {
   overpass?: boolean;
   elevation?: ElevationPoint[];
   banking?: BankingProfile[];
+  /** Extra gravel run-off at named corners, in metres beyond `runoff`. */
+  runoffZones?: Array<{ at: number; width: number; spread: number }>;
   /** DRS zones as lap fractions; omit for automatic straight detection. */
   drs?: [number, number][];
   pitEntry?: number;
