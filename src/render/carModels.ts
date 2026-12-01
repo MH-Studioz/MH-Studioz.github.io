@@ -31,8 +31,13 @@ export interface ClassCarModel {
  * appear here.
  */
 export const CLASS_CAR_MODELS: Partial<Record<CarClass, ClassCarModel>> = {
-  junior: { file: 'junior_f4.glb', yaw: 0 },
-  gt: { file: 'gt_mustang.glb', yaw: 0 },
+  // Both scans are authored nose toward -Z: the junior's wide, low front wing
+  // sits at -Z and the Mustang's grille/front bumper sit there too, so without the
+  // flip the car drove tail-first and the split script's `lf/rf` wheels were
+  // really the rear axle. `bindNamedWheels` derives front/outboard from the
+  // post-yaw position, so the rig follows the flip.
+  junior: { file: 'junior_f4.glb', yaw: Math.PI },
+  gt: { file: 'gt_mustang.glb', yaw: Math.PI },
   prototype: {
     file: 'prototype_alpine.glb',
     yaw: 0,

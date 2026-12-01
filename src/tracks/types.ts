@@ -46,8 +46,10 @@ export interface TrackMeta {
   overpass?: boolean;
   elevation?: ElevationPoint[];
   banking?: BankingProfile[];
-  /** Extra gravel run-off at named corners, in metres beyond `runoff`. */
-  runoffZones?: Array<{ at: number; width: number; spread: number }>;
+  /** Extra gravel run-off at named corners, in metres beyond `runoff`.
+   * `side` is +1 for the right of the direction of travel, -1 for the left.
+   * Omitted means the outside of the corner at `at`. */
+  runoffZones?: Array<{ at: number; width: number; spread: number; side?: 1 | -1 }>;
   /** DRS zones as lap fractions; omit for automatic straight detection. */
   drs?: [number, number][];
   pitEntry?: number;
@@ -69,8 +71,12 @@ export interface TrackSample {
   u: number;
   /** Asphalt width in metres. */
   width: number;
-  /** Distance from the centerline to the barrier, metres. */
+  /** Conservative distance from the centerline to the barrier, metres. */
   barrier: number;
+  /** Distance to the barrier on the left and right, metres. Run-off at a
+   * corner can be asymmetric (gravel outside, a pit lane or wall inside). */
+  barrierLeft: number;
+  barrierRight: number;
   /** Absolute banking, degrees. */
   bankDeg: number;
   /** +1 = left-hand corner, -1 = right-hand, 0 = straight. */

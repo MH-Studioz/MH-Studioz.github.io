@@ -49,14 +49,46 @@ function pointSegmentDistance(p: P, a: P, b: P): number {
 }
 
 /**
+ * OSM ways occasionally double back on themselves for a metre (a junction spur
+ * or a mis-split way). A 170-degree vertex over 0.7 m is not a corner; leaving
+ * it in made the fillet builder cut a tiny loop that showed up as a fold in the
+ * ribbon. Drop those cusps before the ring is resampled, while they are still a
+ * single vertex: resampling first smears one cusp into two 60-degree corners
+ * that no longer look like data errors.
+ */
+function removeCusps(input: P[]): P[] {
+  // A GeoJSON ring repeats its first point at the end. resampleRing cannot
+  // advance past a zero-length edge, so strip duplicates before anything else.
+  let pts = input.slice().filter((p, i) => dist(p, input[(i + 1) % input.length]) > 2.0);
+  for (let pass = 0; pass < 4; pass++) {
+    const clean: P[] = [];
+    let removed = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[(i - 1 + pts.length) % pts.length];
+      const next = pts[(i + 1) % pts.length];
+      const { angle } = deflection(prev, pts[i], next);
+      if (Math.abs(angle) > 2.2) {
+        removed++;
+        continue;
+      }
+      clean.push(pts[i]);
+    }
+    if (removed === 0 || clean.length < 8) break;
+    pts = clean;
+  }
+  return pts;
+}
+
+/**
  * Drop duplicate and near-collinear vertices. Collinear noise is what makes a
  * fillet flicker between segments, and duplicate points create a zero-length
  * edge whose tangent is undefined.
  */
 function simplifyRing(input: P[], tolerance: number): P[] {
-  let pts = input.slice();
-  // Remove points that repeat their neighbour.
-  pts = pts.filter((p, i) => dist(p, pts[(i + 1) % pts.length]) > 0.75);
+  // Sub-2 m nodes are noise at the game's 5 m physics spacing, and a run of
+  // them was how a five-metre out-and-back spur at the Red Bull Ring start
+  // line survived the cusp pass.
+  let pts = removeCusps(input);
   for (let pass = 0; pass < 4; pass++) {
     let removed = 0;
     const out: P[] = [];
@@ -106,10 +138,14 @@ export function buildArcChain(points: Vector3[], step: number, minRadius: number
   // The tolerance has to stay well below the chord sagitta of a real corner.
   // At 0.9 m an entire 20 m radius bend was erased (its sagitta over a 46 m
   // gap is only 0.4 m), which flattened Monza's chicanes and Monaco's hairpin.
-  const ring = simplifyRing(
-    points.map((p) => ({ x: p.x, z: p.z })),
-    0.15,
-  );
+  // The fillet fitter assumes a coarse polygon: a vertex consumes at most 45%
+  // of each adjoining edge. OSM rings have nodes every 2-5 m through corners,
+  // so a smooth 30 m bend arrived as forty 6-degree vertices and each one got
+  // its own 5 m-radius fillet. Resampling the source at a consistent spacing
+  // first lets a whole corner share one arc; the cusp pass has to run before
+  // this or a data spur is smeared across two ordinary-looking corners.
+  const source = removeCusps(points.map((p) => ({ x: p.x, z: p.z })));
+  const ring = simplifyRing(resampleRing(source, Math.max(12, step * 2.4)), 0.15);
   const n = ring.length;
   if (n < 4) {
     const flat = points.map((p) => ({ x: p.x, z: p.z }));
@@ -135,12 +171,23 @@ export function buildArcChain(points: Vector3[], step: number, minRadius: number
       fillets.push({ start: here, end: here, center: here, radius: Infinity, from: 0, sweep: 0 });
       continue;
     }
-    // Each vertex may consume at most 45% of the shorter adjoining edge, so
-    // two neighbouring fillets can never overlap on the same edge.
-    const maxTangent = 0.45 * Math.min(dist(prev, here), dist(here, next));
-    const wantRadius = maxTangent / Math.tan(turn / 2);
-    const radius = Math.max(minRadius, Math.min(wantRadius, 900));
-    const tangent = Math.min(maxTangent, radius * Math.tan(turn / 2));
+    // Each vertex may consume at most 49% of the shorter adjoining edge, so
+    // two neighbouring fillets can never overlap on the same edge. The old 45%
+    // cap could not fit a hairpin: on a 12 m edge it limited the radius to 10 m
+    // and forced the hairpin back into a fold. 49% leaves a 0.2 m straight
+    // between two fillets on the same edge, which is enough to keep the join.
+    const maxTangent = 0.49 * Math.min(dist(prev, here), dist(here, next));
+    // The radius has to be derived from the tangent, not the other way round.
+    // Clamping the radius afterwards (the old 7.7 m floor and 900 m cap) left
+    // the arc ending short of the straight it was supposed to join; resampling
+    // then bridged the gap with a sub-metre segment that turned 70 degrees in
+    // one step. That was the kink at Lesmo 1 and the last-corner exit at Monza.
+    const radius = maxTangent / Math.tan(turn / 2);
+    if (!Number.isFinite(radius) || radius < 0.2) {
+      fillets.push({ start: here, end: here, center: here, radius: Infinity, from: 0, sweep: 0 });
+      continue;
+    }
+    const tangent = maxTangent;
     const start = { x: here.x - dir.x * tangent, z: here.z - dir.z * tangent };
     const end = { x: here.x + dir2.x * tangent, z: here.z + dir2.z * tangent };
     const sign = Math.sign(angle) || 1;

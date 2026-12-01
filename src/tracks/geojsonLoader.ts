@@ -1,6 +1,32 @@
 import type { LonLat, TrackCatalog, TrackFeature } from './types';
 
 export const TRACK_GEOJSON_URL = '../../assets/tracks/circuits.geojson';
+
+/**
+ * The game ships ten Formula 1 circuits. The source dataset also carries F1
+ * history, ovals and rally stages; those tracks were built from outlines that
+ * cannot support the same barrier, pit and kerb treatment, so the catalog is
+ * filtered here rather than exposing half-finished layouts in the library.
+ */
+export const F1_TRACK_IDS = [
+  'it-1922', // Monza
+  'mc-1929', // Monaco
+  'be-1925', // Spa-Francorchamps
+  'gb-1948', // Silverstone
+  'jp-1962', // Suzuka
+  'br-1940', // Interlagos
+  'at-1969', // Red Bull Ring
+  'nl-1948', // Zandvoort
+  'sg-2008', // Marina Bay
+  'us-2012', // Circuit of the Americas
+] as const;
+
+const F1_TRACK_SET = new Set<string>(F1_TRACK_IDS);
+
+function orderF1(features: TrackFeature[]): TrackFeature[] {
+  const order = new Map<string, number>(F1_TRACK_IDS.map((id, index) => [id, index]));
+  return features.sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+}
 /**
  * Real circuit centre lines assembled from OpenStreetMap `highway=raceway`
  * ways (see `.tools/osm-import.mjs`). The bundled GeoJSON only carries a
@@ -206,30 +232,28 @@ export async function loadTrackCatalog(): Promise<TrackCatalog> {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = (await res.json()) as RawGeoJSON;
     if (!json || !Array.isArray(json.features)) throw new Error('Malformed FeatureCollection');
-    const features = json.features
-      .map(normalizeFeature)
-      .filter((f): f is TrackFeature => f !== null);
-    if (features.length < 10) throw new Error('Too few usable circuits');
-    if (!features.some((f) => f.name.toLowerCase().includes('buddh'))) features.push(buildBuddh());
-    for (const stage of RALLY_STAGES) if (!features.some((f) => f.id === stage.id)) features.push(buildRallyStage(stage));
-    features.sort((a, b) => a.name.localeCompare(b.name));
+    const features = orderF1(
+      json.features
+        .map(normalizeFeature)
+        .filter((f): f is TrackFeature => f !== null)
+        .filter((f) => F1_TRACK_SET.has(f.id)),
+    );
+    if (features.length < 8) throw new Error('Too few Formula 1 circuits');
     catalog = { features, source: TRACK_GEOJSON_URL, fallback: false };
   } catch (err) {
     console.warn('[tracks] GeoJSON unavailable, using embedded fallback:', err);
-    const features: TrackFeature[] = FALLBACK.map((f) => ({
-      id: f.id,
-      name: f.name,
-      location: f.location,
-      opened: f.opened,
-      length: f.length,
-      coordinates: metersToLonLat(f.shape, 9.28, 45.62),
-    }));
-    features.push(buildBuddh());
-    for (const stage of RALLY_STAGES) features.push(buildRallyStage(stage));
-    features.sort((a, b) => a.name.localeCompare(b.name));
+    const features: TrackFeature[] = orderF1(
+      FALLBACK.filter((f) => F1_TRACK_SET.has(f.id)).map((f) => ({
+        id: f.id,
+        name: f.name,
+        location: f.location,
+        opened: f.opened,
+        length: f.length,
+        coordinates: metersToLonLat(f.shape, 9.28, 45.62),
+      })),
+    );
     catalog = { features, source: 'embedded fallback', fallback: true };
   }
-  await applyOsmGeometry(catalog);
   cachedCatalog = catalog;
   return catalog;
 }

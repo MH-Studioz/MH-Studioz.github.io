@@ -216,7 +216,8 @@ function buildPitLane(
     // Keep the lane centre outside the racing surface for its full length.
     // The offset uses the barrier distance so a narrowed section still has
     // room for the lane between the racing surface and the wall.
-    const offset = Math.min(pitWidth, s.barrier + 2.4) * side;
+    const barrier = side > 0 ? s.barrierRight : s.barrierLeft;
+    const offset = Math.min(pitWidth, barrier + 2.4) * side;
     lane.push(
       new Vector3(
         s.pos.x + s.right.x * offset,
@@ -299,7 +300,9 @@ function applyWidthTaper(samples: TrackSample[], baseWidth: number, ds: number, 
     const open = w / 2 + runoff;
     const shared = separation[i] < baseWidth + 5 ? Math.max(w / 2 + 0.25, separation[i] / 2 - 0.9) : open;
     samples[i].width = w;
-    samples[i].barrier = Math.min(open, shared);
+    samples[i].barrierLeft = Math.min(open, shared);
+    samples[i].barrierRight = samples[i].barrierLeft;
+    samples[i].barrier = samples[i].barrierLeft;
   }
 }
 
@@ -526,6 +529,8 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
       u,
       width,
       barrier: width / 2 + runoff,
+      barrierLeft: width / 2 + runoff,
+      barrierRight: width / 2 + runoff,
       bankDeg,
       turnSign,
       curvature: smoothedK[i],
@@ -543,14 +548,25 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
 
   // Corner-specific gravel traps. The barrier moves out with the run-off so a
   // car that misses the apex has room to slow down before it reaches a wall.
+  // Real traps sit outside the corner; applying them to both sides put a
+  // 25 m gravel fan across Monza's pit lane at the Parabolica exit.
   if (meta.runoffZones) {
+    const n = samples.length;
     for (const s of samples) {
-      let extra = 0;
+      let extraLeft = 0;
+      let extraRight = 0;
       for (const zone of meta.runoffZones) {
         const d = uDistance(s.u, zone.at);
-        extra += zone.width * Math.exp(-(d * d) / (zone.spread * zone.spread));
+        const extra = zone.width * Math.exp(-(d * d) / (zone.spread * zone.spread));
+        if (extra < 0.01) continue;
+        const center = samples[Math.round(zone.at * n) % n];
+        const side = zone.side ?? (center.turnSign >= 0 ? 1 : -1);
+        if (side > 0) extraRight += extra;
+        else extraLeft += extra;
       }
-      if (extra > 0.25) s.barrier = Math.max(s.barrier, width / 2 + runoff + extra);
+      if (extraLeft > 0.25) s.barrierLeft = Math.max(s.barrierLeft, width / 2 + runoff + extraLeft);
+      if (extraRight > 0.25) s.barrierRight = Math.max(s.barrierRight, width / 2 + runoff + extraRight);
+      s.barrier = Math.max(s.barrierLeft, s.barrierRight);
     }
   }
 

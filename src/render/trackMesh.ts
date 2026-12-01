@@ -24,6 +24,11 @@ function placeOnTrack(obj: THREE.Object3D, sample: TrackSample, lateral: number,
   obj.quaternion.setFromRotationMatrix(basisFor(sample));
 }
 
+/** Distance to the barrier on one side; run-off is not always symmetric. */
+function barrierAt(sample: TrackSample, side: 1 | -1): number {
+  return side > 0 ? sample.barrierRight : sample.barrierLeft;
+}
+
 /**
  * Ribbon that follows the per-sample width, so a stretch narrowed to fit
  * beside another part of the lap keeps its asphalt inside its own barriers.
@@ -63,6 +68,73 @@ function buildRibbon(
   const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = true;
   return mesh;
+}
+
+/**
+ * A single run of apron between the asphalt edge and the barrier. `indexes`
+ * lists the samples in order and may run past the end of the lap; the modulo
+ * wraps them, so a trap that spans the start line is one continuous ribbon.
+ */
+function buildApronRibbon(
+  track: TrackData,
+  side: 1 | -1,
+  indexes: number[],
+  lift: number,
+  material: THREE.Material,
+): THREE.Mesh {
+  const samples = track.samples;
+  const n = samples.length;
+  const count = indexes.length;
+  const positions = new Float32Array(count * 2 * 3);
+  const uvs = new Float32Array(count * 2 * 2);
+  const indices: number[] = [];
+  let distance = 0;
+  for (let k = 0; k < count; k++) {
+    const s = samples[((indexes[k] % n) + n) % n];
+    if (k > 0) {
+      const prev = samples[((indexes[k - 1] % n) + n) % n];
+      distance += prev.pos.distanceTo(s.pos);
+    }
+    const edge = s.width / 2;
+    const outer = Math.max(edge + 0.2, barrierAt(s, side));
+    const [lo, hi] = side > 0 ? [edge, outer] : [-outer, -edge];
+    const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, lo).addScaledVector(s.up, lift);
+    const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, hi).addScaledVector(s.up, lift);
+    positions.set([a.x, a.y, a.z, b.x, b.y, b.z], k * 6);
+    uvs.set([0, distance / 8, 1, distance / 8], k * 4);
+    if (k < count - 1) {
+      const q = k * 2;
+      indices.push(q, q + 2, q + 1, q + 1, q + 2, q + 3);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** Contiguous sample runs where one side's barrier stands off further than the base run-off. */
+function runoffRuns(track: TrackData, side: 1 | -1): Array<[number, number]> {
+  const n = track.samples.length;
+  const flags = track.samples.map((s) => barrierAt(s, side) > s.width / 2 + track.runoff + 0.4);
+  let start = flags.findIndex((flag) => !flag);
+  if (start < 0) return [[0, n - 1]];
+  const runs: Array<[number, number]> = [];
+  let from = -1;
+  for (let k = 0; k < n; k++) {
+    const i = (start + k) % n;
+    if (flags[i] && from < 0) from = i;
+    else if (!flags[i] && from >= 0) {
+      runs.push([from, (i - 1 + n) % n]);
+      from = -1;
+    }
+  }
+  if (from >= 0) runs.push([from, (start - 1 + n) % n]);
+  return runs;
 }
 
 function buildKerbs(track: TrackData): THREE.Mesh {
@@ -114,13 +186,13 @@ function buildBarriers(track: TrackData): THREE.Mesh {
     positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, b.x, b.y, b.z, d.x, d.y, d.z, c.x, c.y, c.z);
     for (let k = 0; k < 6; k++) colors.push(color.r, color.g, color.b);
   };
-  for (const side of [-1, 1]) {
+  for (const side of [-1, 1] as const) {
     for (let i = 0; i < n; i++) {
       const s = samples[i];
       const next = samples[(i + 1) % n];
       const inPit = inRangeWrap(s.u, track.pitEntryU, track.pitExitU);
       if (track.pitLane.length > 1 && side === track.pitSide && inPit) continue;
-      const offset = side * s.barrier;
+      const offset = side * barrierAt(s, side);
       const height = 1.15;
       const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, offset);
       const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, offset).addScaledVector(s.up, height);
@@ -581,7 +653,7 @@ function buildTireWalls(track: TrackData): THREE.Group {
   const black = new THREE.Color('#181a1d');
   const red = new THREE.Color('#b31119');
   const white = new THREE.Color('#e9e9e9');
-  for (const side of [-1, 1]) {
+  for (const side of [-1, 1] as const) {
     for (let i = 0; i < n; i += 6) {
       const s = samples[i];
       // A continuous three-high tyre wall around the whole lap looks like a kart
@@ -590,7 +662,7 @@ function buildTireWalls(track: TrackData): THREE.Group {
       if (track.runoff < 4.5) continue;
       if (!s.kerb && s.radius > 240) continue;
       if (track.pitLane.length > 1 && side === track.pitSide && inRangeWrap(s.u, track.pitEntryU, track.pitExitU)) continue;
-      const offset = side * (s.barrier + 0.4);
+      const offset = side * (barrierAt(s, side) + 0.4);
       const x = s.pos.x + s.right.x * offset;
       const z = s.pos.z + s.right.z * offset;
       const y = s.pos.y + offset * s.right.y;
@@ -657,7 +729,7 @@ function buildSponsorBoards(track: TrackData): THREE.Group {
     const side = i % 2 === 0 ? 1 : -1;
     const board = makeBoard(texts[i % texts.length], i % 3 === 0 ? '#e10600' : '#16202c', i % 3 === 0 ? '#ffffff' : '#8fe8ff');
     board.scale.setScalar(1.35);
-    placeOnTrack(board, sample, side * (sample.barrier + 1.8), 0);
+    placeOnTrack(board, sample, side * (barrierAt(sample, side as 1 | -1) + 1.8), 0);
     group.add(board);
   }
   return group;
@@ -761,22 +833,50 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
         color: track.night ? '#6b6d70' : '#c7bda9',
         roughness: 0.99,
       });
-  for (const side of [-1, 1]) {
-    group.add(
-      buildRibbon(
-        track,
-        (s) => {
-          const edge = s.width / 2;
-          // Fill all the way to this sample's barrier so the corner gravel
-          // traps are visible and match where the physics wall actually is.
-          const apron = Math.max(1.4, s.barrier - edge + 0.05);
-          return side > 0 ? [edge, edge + apron] : [-edge - apron, -edge];
-        },
-        -0.005,
-        runoffMat,
-        8,
-      ),
-    );
+  const trapRuns = { left: runoffRuns(track, -1), right: runoffRuns(track, 1) };
+  if (trapRuns.left.length === 0 && trapRuns.right.length === 0) {
+    for (const side of [-1, 1] as const) {
+      group.add(
+        buildRibbon(
+          track,
+          (s) => {
+            const edge = s.width / 2;
+            // Fill all the way to this sample's barrier so the corner gravel
+            // traps are visible and match where the physics wall actually is.
+            const apron = Math.max(1.4, barrierAt(s, side) - edge + 0.05);
+            return side > 0 ? [edge, edge + apron] : [-edge - apron, -edge];
+          },
+          -0.005,
+          runoffMat,
+          8,
+        ),
+      );
+    }
+  } else {
+    // A circuit with named gravel traps gets grass from the white line to the
+    // barrier, with the gravel laid over it only where the barrier stands off.
+    // Keeping one continuous apron meant Monza was ringed with tan all lap, so
+    // the five traps did not read as traps at all.
+    const vergeMat = new THREE.MeshStandardMaterial({
+      map: GRASS_TEXTURE,
+      color: '#7c8a5e',
+      roughness: 1,
+      metalness: 0,
+    });
+    const n = track.samples.length;
+    const loop = Array.from({ length: n + 1 }, (_, i) => i % n);
+    for (const side of [-1, 1] as const) {
+      group.add(buildApronRibbon(track, side, loop, -0.014, vergeMat));
+      const runs = side > 0 ? trapRuns.right : trapRuns.left;
+      for (const [from, to] of runs) {
+        const length = ((to - from + n) % n) + 1;
+        const indexes: number[] = [];
+        // One sample either side lets the gravel taper into the verge instead
+        // of ending on a step where the barrier reaches its base offset.
+        for (let k = -1; k <= length; k++) indexes.push(from + k);
+        group.add(buildApronRibbon(track, side, indexes, -0.004, runoffMat));
+      }
+    }
   }
   group.add(buildTerrain(track));
 

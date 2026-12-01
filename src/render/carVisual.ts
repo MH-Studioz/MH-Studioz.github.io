@@ -741,16 +741,12 @@ export class CarVisual {
         wall.receiveShadow = true;
         holder.add(wall);
       }
-    } else {
-      const liner = new THREE.Mesh(
-        new THREE.BoxGeometry(bodyWidth * 0.72, bodyHeight * 0.5, bodyLength * 0.68),
-        linerMaterial,
-      );
-      liner.position.set(0, box.min.y + bodyHeight * 0.44, (box.min.z + box.max.z) / 2);
-      liner.castShadow = false;
-      liner.receiveShadow = true;
-      holder.add(liner);
     }
+    // The closed scans used to get a full-length dark box behind the glass.
+    // Its top stood above the bonnet and rear deck, so every GT, stock and
+    // rally car wore a black slab across its roof; the bodywork's two-sided
+    // paint fills the window openings without any extra geometry. The junior
+    // keeps its shaped tub and sidepod walls above because its cockpit is open.
 
     this.modelScale = scale;
     this.modelRoot = holder;
@@ -798,6 +794,11 @@ export class CarVisual {
       });
       if (!meshes.length) return false;
 
+      // A scan may be yawed in its spec to put the nose at +Z, so the split
+      // script's `lf/rf`/`lr/rr` names describe the authoring axes, not the
+      // car's. The holder-space position is the reliable signal after yaw.
+      const front = centre.z > 0;
+      const outboard = centre.x < 0 ? -1 : 1;
       const steer = new THREE.Group();
       steer.position.copy(centre);
       steer.userData.wheelRig = true;
@@ -840,7 +841,6 @@ export class CarVisual {
           `model-ring-${radius.toFixed(3)}`,
           () => new THREE.TorusGeometry(ringRadius, Math.max(0.005, radius * 0.02), 8, 40),
         );
-        const outboard = node.name.charAt(6) === 'l' ? -1 : 1;
         const ring = new THREE.Mesh(ringGeo, this.compoundRingMaterial());
         ring.rotation.y = Math.PI / 2;
         ring.position.x = outboard * ringX;
@@ -872,7 +872,7 @@ export class CarVisual {
       if (Number.isFinite(lowest)) steer.position.y = -lowest;
       holder.add(steer);
       radiusTotal += Math.max(0.1, radius);
-      this.wheels.push({ pivot: steer, spin, front: node.name.endsWith('f'), axis: 'x', radius: Math.max(0.1, radius) });
+      this.wheels.push({ pivot: steer, spin, front, axis: 'x', radius: Math.max(0.1, radius) });
       node.parent?.remove(node);
     }
 

@@ -317,6 +317,8 @@ export class RaceCar {
 
   private input: DriverInput = { throttle: 0, brake: 0, steer: 0 };
   private shiftCooldown = 0;
+  /** Time left before an automatic downshift may undo a wheelspin upshift. */
+  private upshiftHold = 0;
   private impactCooldown = 0;
   private offTimer = 0;
   private limitCooldown = 0;
@@ -527,6 +529,7 @@ export class RaceCar {
     // A zero, negative or NaN step divides the load model by zero downstream.
     if (!Number.isFinite(dt) || dt <= 0) return;
     this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
+    this.upshiftHold = Math.max(0, this.upshiftHold - dt);
     this.impactCooldown = Math.max(0, this.impactCooldown - dt);
     this.limitCooldown = Math.max(0, this.limitCooldown - dt);
 
@@ -784,15 +787,24 @@ export class RaceCar {
       if (this.gear < gearCount && (roadRpm > upshiftRpm || atLimiter)) {
         this.gear++;
         this.shiftCooldown = 0.09;
+        // A wheelspin upshift can happen well below the gear's road-speed
+        // shift point. Let it settle before the box is allowed to change back.
+        this.upshiftHold = 0.45;
       } else if (
         this.gear > 1 &&
+        this.upshiftHold <= 0 &&
         roadRpm < spec.maxRpm * (spec.mass > 2000 ? 0.5 : 0.68)
       ) {
         // Refuse a downshift that would put the engine over its rev limit. The
         // stock car's tall 4-speed would otherwise drop from 2nd to 1st, have
         // its driven wheels clamped by 1st's rev limit, and hunt there forever.
         const lowerRatio = spec.gearRatios[this.gear - 2] / spec.gearRatios[this.gear - 1];
-        if (roadRpm * lowerRatio < spec.maxRpm * 0.96) {
+        // Downshifting must also leave the lower gear below its own shift
+        // point. The 4-speed's 4th sits at 67% of the limit at 204 km/h, just
+        // inside the old 68% rule, so every wheelspin upshift to 4th was
+        // immediately followed by a downshift to 3rd: 220 changes a lap on
+        // Monza's straights instead of the 60 or so the corners need.
+        if (roadRpm * lowerRatio < spec.maxRpm * 0.78) {
           this.gear--;
           this.shiftCooldown = 0.09;
         }
@@ -1118,7 +1130,8 @@ export class RaceCar {
     // A car sideways against a narrow barrier can be wider than the gap between
     // the centre line and the wall. Leaving the limit negative flipped the
     // barrier side every substep and teleported the car across the road.
-    const barrierLimit = Math.max(0.6, sample.barrier - bodyHalfWidth - 0.02);
+    const barrierDistance = lateral >= 0 ? sample.barrierRight : sample.barrierLeft;
+    const barrierLimit = Math.max(0.6, barrierDistance - bodyHalfWidth - 0.02);
     if (!this.inPitLane && Math.abs(lateral) > barrierLimit) {
       this.hitBarrier(lateral, sample, speedAbs, barrierLimit, dt);
     }

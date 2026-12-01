@@ -114,17 +114,23 @@ export const TRACK_METADATA: Record<string, TrackMeta> = {
     // Monza's pit lane runs from the exit of Parabolica to just after the
     // Rettifilo. Keep the box before the start line so the service bay is not
     // placed beyond the timing line on the long straight.
-    pitEntry: 0.858,
+    // Open the lane after the Parabolica has unwound, not on its exit kerb.
+    pitEntry: 0.885,
     pitExit: 0.048,
     pitBox: 0.974,
     // Real Monza run-off: a wide gravel trap at the Rettifilo, the two
     // Lesmos, Ascari and Parabolica, instead of one 6.5 m strip everywhere.
+    // These follow the ten shipped circuit outlines and name the outside of
+    // each corner explicitly; the old entries were centred on the imported
+    // OSM geometry and applied to both sides, which put a 25 m gravel fan
+    // across the pit lane at the Parabolica exit and a trap on the back
+    // straight where Monza has none.
     runoffZones: [
-      { at: 0.1044, width: 15, spread: 0.022 },
-      { at: 0.33, width: 11, spread: 0.024 },
-      { at: 0.4, width: 11, spread: 0.024 },
-      { at: 0.495, width: 13, spread: 0.026 },
-      { at: 0.865, width: 18, spread: 0.03 },
+      { at: 0.113, width: 15, spread: 0.008, side: -1 },
+      { at: 0.318, width: 11, spread: 0.0065, side: -1 },
+      { at: 0.383, width: 11, spread: 0.0065, side: -1 },
+      { at: 0.645, width: 13, spread: 0.008, side: 1 },
+      { at: 0.855, width: 15, spread: 0.009, side: -1 },
     ],
     banking: [{ at: 0.9, deg: 7, spread: 0.025, snapWindow: 0.05 }],
     elevation: [
