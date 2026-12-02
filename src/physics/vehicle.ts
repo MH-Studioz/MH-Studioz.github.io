@@ -7,6 +7,7 @@ import {
   nearestSampleIndex,
   sampleAtU,
   surfaceHeight,
+  trackSurfaceHeight,
   wrapU,
 } from '../tracks/trackMath';
 import { computeAero, type AeroState } from './aero';
@@ -410,7 +411,7 @@ export class RaceCar {
     this.index = sample.index;
     this.u = sample.u;
     this.lateral = lateralOffset(sample, this.pos.x, this.pos.z);
-    this.pos.y = surfaceHeight(sample, this.lateral);
+    this.pos.y = trackSurfaceHeight(this.track, this.pos.x, this.pos.z, this.index);
     this.offTrack = !this.inPitLane && Math.abs(this.lateral) > sample.width / 2 + 0.35;
   }
 
@@ -539,7 +540,7 @@ export class RaceCar {
       this.yawRate *= 0.5;
       this.pitTimer -= dt;
       this.lateral = lateralOffset(this.sample, this.pos.x, this.pos.z);
-      this.pos.y = surfaceHeight(this.sample, this.lateral);
+      this.pos.y = trackSurfaceHeight(this.track, this.pos.x, this.pos.z, this.index);
       this.speed = this.vx;
       if (this.pitTimer <= 0) this.completePitStop();
       return;
@@ -668,8 +669,7 @@ export class RaceCar {
       const wheel = this.rigidWheels[i];
       const wx = this.pos.x + wheel.localZ * fxDir.x + wheel.localX * rgDir.x;
       const wz = this.pos.z + wheel.localZ * fxDir.z + wheel.localX * rgDir.z;
-      const groundSample = this.track.samples[nearestSampleIndex(this.track, wx, wz, this.index, 16)];
-      wheel.groundY = surfaceHeight(groundSample, lateralOffset(groundSample, wx, wz));
+      wheel.groundY = trackSurfaceHeight(this.track, wx, wz, this.index, 16);
     }
     const frontGround = (this.rigidWheels[0].groundY + this.rigidWheels[1].groundY) / 2;
     const rearGround = (this.rigidWheels[2].groundY + this.rigidWheels[3].groundY) / 2;
@@ -1118,7 +1118,7 @@ export class RaceCar {
     this.u = sample.u;
     lateral = lateralOffset(sample, this.pos.x, this.pos.z);
     this.lateral = lateral;
-    this.pos.y = surfaceHeight(sample, lateral);
+    this.pos.y = trackSurfaceHeight(this.track, this.pos.x, this.pos.z, this.index);
 
     this.offTrack = !this.inPitLane && Math.abs(lateral) > sample.width / 2 + 0.35;
     this.onKerb = !this.offTrack && Math.abs(lateral) > sample.width / 2 - 0.55 && sample.kerb;

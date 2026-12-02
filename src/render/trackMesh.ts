@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { RacingLineMode } from '../physics/settings';
 import { gridSlotPose } from '../physics/vehicle';
-import { inRangeWrap, sampleAtU } from '../tracks/trackMath';
+import { inRangeWrap, lateralOffset, sampleAtU, surfaceHeight } from '../tracks/trackMath';
 import type { TrackData, TrackSample } from '../tracks/types';
 import {
   createAsphaltTexture,
@@ -168,7 +168,16 @@ function buildKerbs(track: TrackData): THREE.Mesh {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.02 });
+  // The left and right kerb runs are built from the same quad order with
+  // opposite lateral directions, so one side faces down and disappears from the
+  // chase camera. Kerbs are thin decals on the road; render both faces rather
+  // than letting half the lap lose its red-and-white edge.
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   return mesh;
@@ -592,6 +601,7 @@ function buildTerrain(track: TrackData): THREE.Mesh {
   const positions: number[] = [];
   const colors: number[] = [];
   const uvs: number[] = [];
+  const noiseAt: number[] = [];
   const indices: number[] = [];
   const color = new THREE.Color();
   const rows = n + 1;
@@ -605,12 +615,12 @@ function buildTerrain(track: TrackData): THREE.Mesh {
         const noise =
           Math.sin(i * 0.13 + c * 1.7) * 0.7 * t +
           Math.sin(i * 0.031 + c * 3.1) * 1.8 * t;
-        const y = s.pos.y - 0.045 + (-0.02 - s.pos.y) * t + noise;
         positions.push(
           s.pos.x + s.right.x * lateral,
-          y,
+          0,
           s.pos.z + s.right.z * lateral,
         );
+        noiseAt.push(noise);
         uvs.push((i / n) * 18, t * 5);
         const shade = 0.78 + Math.sin(i * 0.19 + c) * 0.07 + t * 0.04;
         if (track.surface === 'gravel') color.setRGB(0.56 * shade, 0.45 * shade, 0.3 * shade);
@@ -623,6 +633,60 @@ function buildTerrain(track: TrackData): THREE.Mesh {
       }
     }
   }
+
+  // A terrain ribbon built from its own sample's elevation runs straight over
+  // any lower part of the lap it reaches: COTA's 40 m climb into Turn 1 is a
+  // shelf whose outer edge hangs above the start straight. Build every vertex
+  // from the nearest track section instead, so a hillside follows the road it is
+  // actually beside. Inside a road's footprint the terrain is dropped just below
+  // the asphalt, which also stops it poking through a banked or elevated corner.
+  for (let v = 0; v < positions.length / 3; v += 1) {
+    const x = positions[v * 3];
+    const z = positions[v * 3 + 2];
+    let nearest = samples[0];
+    let nearestDistSq = Infinity;
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[i];
+      const dx = s.pos.x - x;
+      const dz = s.pos.z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < nearestDistSq) {
+        nearestDistSq = d2;
+        nearest = s;
+      }
+    }
+    const dist = Math.sqrt(nearestDistSq);
+    const lateral = lateralOffset(nearest, x, z);
+    const surface = surfaceHeight(nearest, lateral);
+    const lip = nearest.width / 2 + 3.05;
+    let y: number;
+    if (dist <= lip) {
+      y = surface - 0.09;
+    } else {
+      const t = Math.min(1, (dist - lip) / 120);
+      const ease = t * t * (3 - 2 * t);
+      y = surface * (1 - ease) - 0.025 * ease + noiseAt[v] * ease;
+    }
+    positions[v * 3 + 1] = y;
+  }
+
+  // Both sides of a ribbon share one index pattern, but their lateral direction
+  // reverses, so one side's triangles face down and vanish when seen from the
+  // chase camera. Flip any face whose normal points below the horizon.
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i];
+    const b = indices[i + 1];
+    const c = indices[i + 2];
+    const ux = positions[b * 3] - positions[a * 3];
+    const uz = positions[b * 3 + 2] - positions[a * 3 + 2];
+    const vx = positions[c * 3] - positions[a * 3];
+    const vz = positions[c * 3 + 2] - positions[a * 3 + 2];
+    if (uz * vx - ux * vz < 0) {
+      indices[i + 1] = c;
+      indices[i + 2] = b;
+    }
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -634,6 +698,9 @@ function buildTerrain(track: TrackData): THREE.Mesh {
     vertexColors: true,
     roughness: 1,
     metalness: 0,
+    // A steep cut beside an elevated straight is still a ground surface; never
+    // let a single back-facing triangle turn it into a hole.
+    side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;

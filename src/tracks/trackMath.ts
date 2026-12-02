@@ -90,6 +90,44 @@ export function surfaceHeight(sample: TrackSample, lateral: number): number {
   return sample.pos.y + lateral * sample.right.y;
 }
 
+/**
+ * Surface height for a world-space point, interpolated along the centreline.
+ *
+ * `surfaceHeight(nearestSample, ...)` steps by the full sample spacing on a
+ * gradient: COTA's Turn 1 climb rises about 1.25 m every 5 m, so the chassis
+ * rode a staircase and visibly bobbed even though the elevation profile was
+ * smooth. Project the point onto the segment before/after its nearest sample
+ * and interpolate both the centreline height and the banking.
+ */
+export function trackSurfaceHeight(
+  track: TrackData,
+  x: number,
+  z: number,
+  hint?: number,
+  window = 16,
+): number {
+  const samples = track.samples;
+  const n = samples.length;
+  if (n === 0) return 0;
+  if (n === 1) return samples[0].pos.y;
+  const index = nearestSampleIndex(track, x, z, hint, window);
+  const sample = samples[index];
+  const prev = samples[(index + n - 1) % n];
+  const next = samples[(index + 1) % n];
+  const along = (x - sample.pos.x) * sample.tangent.x + (z - sample.pos.z) * sample.tangent.z;
+  const a = along >= 0 ? sample : prev;
+  const b = along >= 0 ? next : sample;
+  const dx = b.pos.x - a.pos.x;
+  const dz = b.pos.z - a.pos.z;
+  const lengthSq = dx * dx + dz * dz;
+  const projected =
+    lengthSq > 1e-8 ? ((x - a.pos.x) * dx + (z - a.pos.z) * dz) / lengthSq : along >= 0 ? 0 : 1;
+  const t = Math.max(0, Math.min(1, projected));
+  const centreY = a.pos.y + (b.pos.y - a.pos.y) * t;
+  const rightY = a.right.y + (b.right.y - a.right.y) * t;
+  return centreY + lateralOffset(sample, x, z) * rightY;
+}
+
 export function progressDelta(prevU: number, u: number): number {
   let d = u - prevU;
   if (d > 0.5) d -= 1;
