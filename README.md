@@ -10,10 +10,10 @@ The site root is a redirect to the shelf, and the repository is published as `MH
 | --- | --- | --- | --- |
 | 01 | [**DEEP ATLAS**](games/deep-atlas/) | Geography rarity game — name the most obscure real place that fits the prompt | 7,970 places · 5 modes · 3 clocks · daily · party |
 | 02 | [**GP 2026**](games/gp26/) | Open-wheel, GT, prototype, hypercar, stock, truck, rally and kart racing | 41 circuits · 10 cars · 2 rally stages · time trial · party |
-| 03 | [**BLIND RUN**](public/games/blind-run/) | Two-screen whiteout ski descent — skier in the fog, navigator with the map | 3 descents · 6-digit rooms · solo auto-nav · replay |
+| 03 | [**BLIND RUN**](public/games/blind-run/) | Procedural ski descent — race friends on one seeded mountain, or ski blind with a navigator | 4 difficulties · 8-rider rooms · blind pair · challenge links |
 | 04 | [**TRACE**](games/trace/) | Circuit recognition — one unlabeled centerline, one name | 140 circuits · 10 championships · 3 difficulties · podium archive · daily · party |
 
-DEEP ATLAS, GP 2026 and TRACE share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. BLIND RUN is the odd one out — two players, two screens and a six-digit room code, with the skier in a fifteen-metre whiteout and the navigator reading the whole mountain. Scores, streaks and settings live in `localStorage`; private parties and rooms use a six-digit code over PeerJS, with no account and no server of ours.
+DEEP ATLAS, GP 2026 and TRACE share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. BLIND RUN is a single-file ski descent with four procedural mountains and live rooms. Scores, streaks and settings live in `localStorage`; private parties and rooms in every game use a six-digit code over PeerJS, with no account and no server of ours.
 
 ## GP 2026
 
@@ -68,20 +68,50 @@ A racing simulator built with TypeScript, Vite and Three.js, shipped in the brow
 
 Manual gearbox and clutch are optional in Settings.
 
+## BLIND RUN
+
+A single-file ski descent at [`/games/blind-run/`](public/games/blind-run/): procedurally generated mountains, live race rooms and the original blind-navigator mode. The whole game is `public/games/blind-run/index.html`; there is no build step, no dependency install and no external asset.
+
+**Four generated mountains**
+
+Every descent is built from a six-digit seed. The same seed rebuilds the same gates, trees, rocks, chutes, grade and fog on every screen, so a room or a challenge link hands everyone the exact same line.
+
+| Tier | Length | Gates | Fog | Terrain |
+| --- | --- | --- | --- | --- |
+| **EASY** | 900–1,020 m | 8 | 28 m | Wide and forgiving; 12 rocks, no mid-slope trees |
+| **INTERMEDIATE** | 1,220–1,380 m | 10 | 20 m | Balanced gates and tree bands; 34 rocks |
+| **HARD** | 1,520–1,680 m | 12 | 16 m | Steep and tight, one chute; 52 rocks |
+| **EXPERT** | 1,780–1,940 m | 14 | 13 m | Long and dark, two chutes; 70 rocks |
+
+Gate count can trim on a very short seed. Generated length, grade, gate swing and obstacle placement all come from the seed.
+
+**Modes**
+
+- **Solo:** pick a tier, ski the mountain with gate calls, then replay the run or copy a challenge link.
+- **Race room:** the host picks the tier and owns the seed and roster. Up to eight riders join with a six-digit code; a 4.2-second countdown starts everyone together. Each browser simulates its own skier and streams position at 10 Hz, with a live placing panel and a final table of times, gates and crashes. **Rematch** keeps the mountain; **New mountain** rebuilds the same code with a fresh seed.
+- **Blind pair:** the host skis with the tier's fog and no map; the navigator joins with the same code and sees the whole seeded mountain. The host drops in, the navigator talks them through the gates.
+- **Challenge links:** a solo finish can copy `?d=<tier>&s=<seed>&t=<time>`. Opening it sets the tier, rebuilds that seed and compares the finisher against the target time.
+- **One file:** no build, no package install and no assets; rooms use PeerJS/WebRTC and the game keeps names and records in `localStorage`.
+
+| Input | Action |
+| --- | --- |
+| A / D or Left / Right | Steer |
+| W / Up | Tuck |
+| S / Down | Brake |
+| 1–4 | Pick a difficulty on the title screen |
+| R | Host a race room; again or rematch on results |
+| Enter | Host a blind pair; start the room |
+| J | Join a room |
+| S | Solo run on the title screen |
+| Space | Watch the replay; change replay speed |
+| M | Mute |
+| Esc | Back, leave the room, or bail out of a run |
+
 ## DEEP ATLAS
 
 A self-contained geography rarity game at [`/games/deep-atlas/`](games/deep-atlas/): seven timed prompts per round, five modes plus a private party, three difficulty clocks, typo-tolerant answers, inverse-rarity depth scoring and a shareable emoji scorecard.
 
 The bundled database holds **7,970 places** — 195 countries, 5,082 cities, 1,060 rivers, 744 lakes, 627 peaks and 262 islands — and needs no API keys. The atlas is loaded after first paint, so the home screen appears from a small entry chunk while the geography tables stream in behind it. Day #1 is Monday 23 November, and the daily set rolls over at local midnight.
-
-## BLIND RUN
-
-A two-screen whiteout ski descent at [`/games/blind-run/`](public/games/blind-run/): one player skis, the other navigates, and neither can see what the other sees.
-
-- **Three descents** — FALL LINE, THE CHUTE and TIMBER — each with its own gradient, gate set, trees, rocks, jump and time limit.
-- **Two screens, one room:** the skier hosts and shares a six-digit code; the navigator joins from another device and sees the whole mountain while the skier sees about fifteen metres of fog.
-- **Solo auto-nav** for one player, plus a replay of every descent that shows the navigator's calls beside the run.
-- The whole game is one self-contained page in `public/games/blind-run/`; rooms connect over PeerJS, so there is no account and no server of ours.
 
 ## TRACE
 
@@ -120,7 +150,7 @@ GP 2026, DEEP ATLAS and TRACE are separate Vite inputs, so one `npm run dev` ser
 
 The site root (`/`) is a redirect page to the shelf, matching GitHub Pages. The production bundle uses relative asset paths and is written to `dist/`.
 
-Adding a page means adding it to the `rollupOptions.input` list in `vite.config.ts`; a page that is not listed there is simply absent from the build, and its shelf link will 404 on Pages.
+Adding a Vite page means adding it to the `rollupOptions.input` list in `vite.config.ts`; a page that is not listed there is simply absent from the build. Static pages such as BLIND RUN live under `public/` and are copied as-is. Either way, a new page needs its shelf link.
 
 ### Windows desktop (GP 2026)
 
@@ -163,7 +193,7 @@ public/        circuits, car model, audio, share images, the one-file BLIND RUN 
 
 ## Privacy
 
-There are no accounts, no analytics and no server. Names, settings, streaks, best runs and party identity are stored in the browser's `localStorage`. Party features and BLIND RUN rooms open a PeerJS/WebRTC connection directly between the players' browsers, brokered by the public PeerJS signalling service; nothing is stored remotely.
+There are no accounts, no analytics and no server. Names, settings, streaks, best runs, ski seeds, challenge times and party identity are stored in the browser's `localStorage`. Party features and BLIND RUN rooms open a PeerJS/WebRTC connection directly between the players' browsers, brokered by the public PeerJS signalling service; nothing is stored remotely.
 
 ## Credits
 
@@ -171,7 +201,7 @@ There are no accounts, no analytics and no server. Names, settings, streaks, bes
 - Car model: [“F1 2026 concept (polygon model)”](https://sketchfab.com/3d-models/f1-2026-concept-polygon-model-ea3bde709b1e4dc9b0ec8557d106ed42) by [Qvist_designs](https://sketchfab.com/Qvist_designs), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), sourced via [BadCodesGG/interactive-f1](https://github.com/BadCodesGG/interactive-f1).
 - Engine loop: OpenGameArt, CC0.
 - TRACE circuit outlines reuse the repository's GPS circuit data, plus hand-traced schematics for ovals, street courses and road courses the GeoJSON does not carry. Podium results are derived from Wikipedia's Formula One race classifications (CC BY-SA 4.0).
-- Everything else, including the procedural fallback car, the tyre-screech audio, the DEEP ATLAS place database, the TRACE outlines and BLIND RUN, was created for these projects.
+- Everything else, including the procedural fallback car, the tyre-screech audio, the DEEP ATLAS place database, the BLIND RUN procedural mountains and skier renderer, and the TRACE outlines, was created for these projects.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution.
 
