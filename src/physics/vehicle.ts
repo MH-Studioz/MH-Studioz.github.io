@@ -312,6 +312,8 @@ export class RaceCar {
   pitLimiter = false;
   servicing = false;
   pitTimer = 0;
+  /** Bridges a one-frame lane-projection drop at the start/finish line. */
+  pitGrace = 0;
   pitCompound: CompoundId;
   pitCount = 0;
   stintCompounds: CompoundId[];
@@ -431,6 +433,47 @@ export class RaceCar {
 
   get sample(): TrackSample {
     return this.track.samples[this.index];
+  }
+
+  /**
+   * Nearest point on the pit lane and the track sample it was built from.
+   *
+   * The global nearest-sample search can pick a different part of the circuit
+   * that happens to run close to the lane (COTA's final corner sits beside the
+   * pit straight). Projecting there flips the lateral sign, drops the car out
+   * of the pit lane and lets the barrier stop it before the exit. While a car
+   * is on the lane, its position must be measured against the lane instead.
+   */
+  private pitLaneProjection(): { sample: TrackSample; distance: number } | null {
+    const lane = this.track.pitLane;
+    if (lane.length < 2) return null;
+    // Distance to the nearest lane *segment*, not the nearest point: the lane
+    // points sit 5-7 m apart on the longer circuits, so a car driving exactly
+    // down the middle of the lane can be several metres from the closest point
+    // and would be judged to have left it.
+    let best = 0;
+    let bestT = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < lane.length - 1; i++) {
+      const ax = lane[i].x;
+      const az = lane[i].z;
+      const ex = lane[i + 1].x - ax;
+      const ez = lane[i + 1].z - az;
+      const len2 = ex * ex + ez * ez;
+      const t = len2 > 0 ? clamp(((this.pos.x - ax) * ex + (this.pos.z - az) * ez) / len2, 0, 1) : 0;
+      const dx = this.pos.x - (ax + ex * t);
+      const dz = this.pos.z - (az + ez * t);
+      const d = dx * dx + dz * dz;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+        bestT = t;
+      }
+    }
+    const f = (best + bestT) / (lane.length - 1);
+    const span = 1 + this.track.pitExitU - this.track.pitEntryU;
+    const u = wrapU(this.track.pitEntryU + f * span);
+    return { sample: sampleAtU(this.track, u), distance: Math.sqrt(bestD) };
   }
 
   setInput(input: DriverInput): void {
@@ -562,7 +605,11 @@ export class RaceCar {
 
     if (this.servicedThisStop && !this.inPitLane) this.servicedThisStop = false;
 
-    let sample = this.track.samples[nearestSampleIndex(this.track, this.pos.x, this.pos.z, this.index)];
+    const laneProjection = this.pitLaneProjection();
+    let sample =
+      this.inPitLane && laneProjection
+        ? laneProjection.sample
+        : this.track.samples[nearestSampleIndex(this.track, this.pos.x, this.pos.z, this.index)];
     this.index = sample.index;
     this.u = sample.u;
     let lateral = lateralOffset(sample, this.pos.x, this.pos.z);
@@ -645,6 +692,11 @@ export class RaceCar {
 
     // Pit lane / limiter ---------------------------------------------------
     const pitZone = inRangeWrap(sample.u, this.track.pitEntryU, this.track.pitExitU);
+    const laneDistance = laneProjection?.distance ?? Infinity;
+    // Stay on the lane until the car is off its surface. The lane is 3.5 m
+    // wide, so 3 m from its centre keeps a following car in it through the
+    // exit taper while a car that has driven away is no longer on a pit lap.
+    const inLane = laneDistance < 2.4;
     const onPitSide = lateral * this.track.pitSide > this.track.width / 2 + 1.6;
     const pitApproach = inRangeWrap(
       sample.u,
@@ -655,12 +707,19 @@ export class RaceCar {
     // pit lap. A car running wide at the pit exit is on the run-off: without
     // this it was swallowed by the limiter and could not rejoin.
     if (onPitSide && pitApproach) this.pitArmed = true;
-    if (!onPitSide || !pitZone) this.pitArmed = false;
-    this.inPitLane = this.track.pitLane.length > 1 && pitZone && onPitSide && this.pitArmed;
+    if (!inLane || !pitZone) this.pitArmed = false;
+    this.inPitLane = this.track.pitLane.length > 1 && pitZone && inLane && this.pitArmed;
     this.pitLimiter = this.inPitLane;
+    if (this.inPitLane) this.pitGrace = 0.5;
+    this.pitGrace = Math.max(0, this.pitGrace - dt);
     if (this.inPitLane && this.vx > PIT_LIMIT) {
       this.vx = Math.max(PIT_LIMIT, this.vx - 16 * dt);
     }
+    // A car that is on a pit lap is inside the pit-side barrier gap. If the
+    // lane projection loses it for a single frame at the start/finish line,
+    // the global nearest sample can be a different section on the far side of
+    // the track; clamping to that barrier teleports it across the circuit.
+    const onPitLap = (this.pitArmed && pitZone) || this.pitGrace > 0;
 
     // ------- aero / DRS ---------------------------------------------------
     if (!this.spec.drs || !this.drsAllowed || speedAbs < 62 || this.brake > 0.25) this.drsOpen = false;
@@ -1249,14 +1308,18 @@ export class RaceCar {
     this.pos.z += (Math.cos(h) * this.vx - Math.sin(h) * this.vy) * dt;
 
     // ------- track position, surfaces and barriers ------------------------
-    sample = this.track.samples[nearestSampleIndex(this.track, this.pos.x, this.pos.z, this.index)];
+    const laneAfter = this.pitLaneProjection();
+    sample =
+      this.inPitLane && laneAfter
+        ? laneAfter.sample
+        : this.track.samples[nearestSampleIndex(this.track, this.pos.x, this.pos.z, this.index)];
     this.index = sample.index;
     this.u = sample.u;
     lateral = lateralOffset(sample, this.pos.x, this.pos.z);
     this.lateral = lateral;
     this.pos.y = trackSurfaceHeight(this.track, this.pos.x, this.pos.z, this.index);
 
-    this.offTrack = !this.inPitLane && Math.abs(lateral) > sample.width / 2 + 0.35;
+    this.offTrack = !this.inPitLane && !onPitLap && Math.abs(lateral) > sample.width / 2 + 0.35;
     this.onKerb = !this.offTrack && Math.abs(lateral) > sample.width / 2 - 0.55 && sample.kerb;
 
     const relativeHeading = this.heading - Math.atan2(sample.tangent.x, sample.tangent.z);
@@ -1268,7 +1331,7 @@ export class RaceCar {
     // barrier side every substep and teleported the car across the road.
     const barrierDistance = lateral >= 0 ? sample.barrierRight : sample.barrierLeft;
     const barrierLimit = Math.max(0.6, barrierDistance - bodyHalfWidth - 0.02);
-    if (!this.inPitLane && Math.abs(lateral) > barrierLimit) {
+    if (!this.inPitLane && !onPitLap && Math.abs(lateral) > barrierLimit) {
       this.hitBarrier(lateral, sample, speedAbs, barrierLimit, dt);
     }
 
