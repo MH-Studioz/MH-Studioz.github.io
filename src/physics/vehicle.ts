@@ -1122,7 +1122,11 @@ export class RaceCar {
       const frontLong = clamp(frontBrakeForce / Math.max(120, frontGrip), 0, 1);
       const rearLong = clamp(Math.max(drive, rearBrakeForce) / Math.max(120, rearGrip), 0, 1);
       const frontLat = frontGrip * Math.sqrt(Math.max(0.04, 1 - frontLong * frontLong));
-      const rearLat = rearGrip * Math.sqrt(Math.max(0.04, 1 - rearLong * rearLong));
+      // A spinning rear tyre keeps some lateral bite. The old 4% floor (20%
+      // grip) made a TCS-off hairpin exit snap to 48 deg; braking still locks.
+      // 10% leaves ~32% lateral grip under full wheelspin.
+      const rearFloor = rearBrakeForce > drive ? 0.04 : 0.1;
+      const rearLat = rearGrip * Math.sqrt(Math.max(rearFloor, 1 - rearLong * rearLong));
 
       const axle = stepPlanarAxles(
         {
