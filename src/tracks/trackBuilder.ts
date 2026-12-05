@@ -217,7 +217,14 @@ function buildPitLane(
     // The offset uses the barrier distance so a narrowed section still has
     // room for the lane between the racing surface and the wall.
     const barrier = side > 0 ? s.barrierRight : s.barrierLeft;
-    const offset = Math.min(pitWidth, barrier + 2.4) * side;
+    const baseOffset = Math.min(pitWidth, barrier + 2.4);
+    // Taper the last tenth of the lane back to the track edge. At COTA the pit
+    // exit overlaps Turn 1: the old lane ended 4.6 m outside the asphalt, so a
+    // car leaving the box drove straight into the T1 wall unless it steered
+    // across the grass first.
+    const merge = Math.max(0, Math.min(1, (t - 0.9) / 0.1));
+    const edge = pitWidth - 4.6;
+    const offset = (baseOffset + (edge - baseOffset) * merge) * side;
     lane.push(
       new Vector3(
         s.pos.x + s.right.x * offset,
