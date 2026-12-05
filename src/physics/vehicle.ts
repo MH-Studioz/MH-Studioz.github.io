@@ -306,6 +306,9 @@ export class RaceCar {
   drsOpen = false;
   dirtyAir = 0;
   inPitLane = false;
+  /** Set only after joining the lane at the pit entry, so running wide at the
+   * pit exit does not count as a pit lap. */
+  pitArmed = false;
   pitLimiter = false;
   servicing = false;
   pitTimer = 0;
@@ -642,10 +645,18 @@ export class RaceCar {
 
     // Pit lane / limiter ---------------------------------------------------
     const pitZone = inRangeWrap(sample.u, this.track.pitEntryU, this.track.pitExitU);
-    this.inPitLane =
-      this.track.pitLane.length > 1 &&
-      pitZone &&
-      lateral * this.track.pitSide > this.track.width / 2 + 1.6;
+    const onPitSide = lateral * this.track.pitSide > this.track.width / 2 + 1.6;
+    const pitApproach = inRangeWrap(
+      sample.u,
+      this.track.pitEntryU,
+      Math.min(0.998, this.track.pitBoxU + 0.004),
+    );
+    // Only a car that joins the lane between the entry line and the box is on a
+    // pit lap. A car running wide at the pit exit is on the run-off: without
+    // this it was swallowed by the limiter and could not rejoin.
+    if (onPitSide && pitApproach) this.pitArmed = true;
+    if (!onPitSide || !pitZone) this.pitArmed = false;
+    this.inPitLane = this.track.pitLane.length > 1 && pitZone && onPitSide && this.pitArmed;
     this.pitLimiter = this.inPitLane;
     if (this.inPitLane && this.vx > PIT_LIMIT) {
       this.vx = Math.max(PIT_LIMIT, this.vx - 16 * dt);
