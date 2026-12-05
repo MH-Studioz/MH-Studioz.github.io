@@ -274,6 +274,9 @@ export class RaceCar {
   planarSpin = 0;
   /** Body slip the planar axles last measured, radians. */
   planarSlip = 0;
+  /** Axle slip angles the planar model last measured, radians. */
+  planarFrontSlip = 0;
+  planarRearSlip = 0;
 
   pos = new Vector3();
   heading = 0;
@@ -601,14 +604,24 @@ export class RaceCar {
     // applying full lock in a single physics step.
     const mechanicalSteer = (0.38 * this.spec.steerScale) / (1 + speedAbs * 0.045) + 0.05;
     const availableLat = this.muLat * (GRAVITY + this.aeroState.downforce / this.mass);
+    // muLat already carries the downforce multiplier, so the planar grip angle
+    // must not apply it a second time: doing so asked for ~38% more lock than
+    // the tyres had, and the front sat past peak slip all the way round.
+    const planarLat = this.muLat * GRAVITY;
     const gripSteerLimit = Math.atan((availableLat * this.spec.wheelbase) / Math.max(1, this.vx * this.vx));
+    const planarSteerLimit = Math.atan((planarLat * this.spec.wheelbase) / Math.max(1, this.vx * this.vx));
     // The lock must reach *past* the grip limit: asking for more than the front
     // tyres can hold is what makes a car understeer. Clamping the wheel to the
     // grip angle meant the front tyres could never exceed peak slip, so every
     // corner could be taken flat with the wheel held at full lock. The ceiling
     // still stops a keyboard from asking for many times peak slip at 300 km/h.
     const maxSteer = Math.min(mechanicalSteer, Math.max(0.055, gripSteerLimit * 1.8 + 0.03));
-    this.steerLimit = maxSteer;
+    // The AI normalises its steering command by this. In planar mode the real
+    // lock is the grip angle (plus the full-lock past-grip tail), not the
+    // sim's deliberately over-large 1.8x, so report that instead.
+    this.steerLimit = this.planar
+      ? Math.min(mechanicalSteer, planarSteerLimit)
+      : maxSteer;
     const steerRate = 5.4 - Math.min(2.2, speedAbs * 0.014);
     this.steerCommand = approach(this.steerCommand, this.input.steer, dt * steerRate);
     // The planar model stops the wheel at the grip angle, so all of the travel
@@ -618,7 +631,7 @@ export class RaceCar {
           input: this.steerCommand,
           speed: speedAbs,
           mechanical: mechanicalSteer,
-          lateralAccel: availableLat,
+          lateralAccel: planarLat,
           wheelbase: this.spec.wheelbase,
         })
       : this.steerCommand * maxSteer;
@@ -971,8 +984,9 @@ export class RaceCar {
         // force pass whose totals are thrown away, so keep only the wheel
         // state the HUD, audio and tyre temperatures read.
         wheel.omega = vLong / Math.max(0.05, wheel.radius);
-        wheel.slipAngle = this.planarSlip;
-        wheel.lateralSlip = this.planarSlip;
+        const axleSlip = wheel.front ? this.planarFrontSlip : this.planarRearSlip;
+        wheel.slipAngle = axleSlip;
+        wheel.lateralSlip = axleSlip;
         wheel.slipRatio = wheelDriven ? this.planarSpin * 0.45 : 0;
         continue;
       }
@@ -1092,8 +1106,11 @@ export class RaceCar {
 
       // Traction control is a real cap here: with it off the engine may demand
       // more than the rear tyres can put down, and the surplus becomes spin.
+      // TCS is a lateral-preserving cap: leaving the rear 57% of its grip
+      // sideways (0.82 of it spent on drive) made the car loose even with full
+      // traction control. Full keeps ~71% lateral, medium ~63%.
       const tcsShare =
-        this.assists.tractionControl === 'off' ? 1 : this.assists.tractionControl === 'full' ? 0.82 : 0.9;
+        this.assists.tractionControl === 'off' ? 1 : this.assists.tractionControl === 'full' ? 0.68 : 0.78;
       const drive = Math.min(driveForce, Math.max(200, rearGrip * tcsShare));
       this.planarSpin =
         this.assists.tractionControl === 'off'
@@ -1119,7 +1136,7 @@ export class RaceCar {
           cgToFront: spec.wheelbase * 0.46,
           yawInertia: spec.yawInertia,
           mass,
-          stability: this.assists.tractionControl === 'off' ? 0.2 : 0.5,
+          stability: this.assists.tractionControl === 'off' ? 0.3 : 0.65,
         },
         dt,
       );
@@ -1134,6 +1151,8 @@ export class RaceCar {
       sumFy = fxDir.z * netLong + rgDir.z * latNet;
       yawAcc = axle.yawAccel;
       this.planarSlip = axle.slipAngle;
+      this.planarFrontSlip = axle.frontSlip;
+      this.planarRearSlip = axle.rearSlip;
       this.muLat = ((muFront + muRear) / 2) * (1 + this.aeroState.downforce / Math.max(1, mass * GRAVITY));
     }
 
@@ -1146,6 +1165,9 @@ export class RaceCar {
       // makes ~600 N in reverse and could never climb out of the gravel again.
       (this.offTrack ? Math.min(2400, mass * 2) : 0) +
       (gravel && !this.offTrack ? mass * 1.15 : 0) +
+      // A sliding tyre scrubs speed. Without this a v3 car could hold 200 km/h
+      // with the body 26 deg sideways, which read as driving on rails.
+      (this.planar ? mass * GRAVITY * 0.95 * Math.abs(Math.sin(this.planarSlip)) : 0) +
       this.damage.suspension * 240 * this.damageScale() +
       this.aeroState.drag;
     const vLongBody = this.vx;
@@ -1414,7 +1436,12 @@ export class RaceCar {
 
   /** Lateral acceleration the tyres can hold right now, m/s². */
   get lateralAccel(): number {
-    return this.muLat * (GRAVITY + this.aeroState.downforce / this.mass);
+    // muLat already carries the downforce multiplier, so the planar model must
+    // not apply it twice: the AI's throttle budget read ~38% high and kept its
+    // foot in it through the corners.
+    return this.planar
+      ? this.muLat * GRAVITY
+      : this.muLat * (GRAVITY + this.aeroState.downforce / this.mass);
   }
 
   /** Braking deceleration available right now, m/s². */

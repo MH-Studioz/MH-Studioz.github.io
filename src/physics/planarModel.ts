@@ -21,9 +21,9 @@ export const PLANAR_PEAK_SLIP = 0.115;
 /** How fast force falls past the peak; 0.42 keeps ~60% at 4x peak slip. */
 const FALLOFF = 0.42;
 /** Yaw damping from the carcass and aero, 1/s. */
-const YAW_DAMPING = 0.55;
+const YAW_DAMPING = 0.75;
 /** The car may never rotate faster than this multiple of the grip-limited yaw. */
-const YAW_CEILING = 2.6;
+const YAW_CEILING = 2.0;
 
 /** Peak-then-falloff normalised lateral force. Sign follows the slip angle. */
 export function planarTyreCurve(slipAngle: number): number {
@@ -64,7 +64,12 @@ export interface PlanarSteerOptions {
 export function planarSteerAngle(opts: PlanarSteerOptions): number {
   const v2 = Math.max(25, opts.speed * opts.speed);
   const gripAngle = Math.atan((opts.wheelbase * opts.lateralAccel * (opts.authority ?? 1)) / v2);
-  const max = Math.min(opts.mechanical, gripAngle);
+  // The top of the travel asks past the grip angle, as the sim does. Without
+  // it full lock was exactly the grip limit: the car cornered at the limit and
+  // never scrubbed, so a 200 km/h full-lock moment ended at 169 km/h instead
+  // of washing speed off. 60% past peak is enough to make the front give up.
+  const pastGrip = 1 + 0.6 * Math.max(0, Math.min(1, (Math.abs(opts.input) - 0.78) / 0.22));
+  const max = Math.min(opts.mechanical, gripAngle * pastGrip);
   const s = Math.sign(opts.input) * Math.pow(Math.abs(opts.input), 1.15);
   return s * max;
 }
@@ -98,6 +103,10 @@ export interface PlanarAxleOutput {
   yawRate: number;
   /** Body slip angle at the centre of gravity, radians. */
   slipAngle: number;
+  /** Front axle slip angle, radians. */
+  frontSlip: number;
+  /** Rear axle slip angle, radians. */
+  rearSlip: number;
   /** Yaw acceleration used by the caller, rad/s². */
   yawAccel: number;
 }
@@ -140,6 +149,8 @@ export function stepPlanarAxles(input: PlanarAxleInput, dt: number): PlanarAxleO
     latForce,
     yawRate,
     slipAngle,
+    frontSlip: alphaFront,
+    rearSlip: alphaRear,
     yawAccel: (yawRate - input.yawRate) / Math.max(1e-4, dt),
   };
 }

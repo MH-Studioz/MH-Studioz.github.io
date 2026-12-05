@@ -149,8 +149,17 @@ export class AIDriver {
     // open-wheel classes carry. A kart has no wing at all, so that factor made
     // every kart corner target 19% too fast: it arrived at the Monza chicanes
     // over the limit and slid into the gravel.
-    const tyrePeak =
-      carClass === 'kart' ? 1.0 : carClass === 'truck' ? 1.15 : 1.42;
+    // The planar model has no separate mechanical-grip multiplier and peaks at
+    // a lower effective mu than the raycast sim. Planning on the sim's 1.42
+    // made the v3 AI arrive at every corner over the limit, run out of steering
+    // lock and drive into the grass.
+    const tyrePeak = car.planar
+      ? 1.05
+      : carClass === 'kart'
+        ? 1.0
+        : carClass === 'truck'
+          ? 1.15
+          : 1.42;
     this.latMu = CAR_CLASSES[carClass].grip * tyrePeak * surface * (1 - car.wetness * 0.16);
     const aero = computeAero(
       {
@@ -640,6 +649,12 @@ export class AIDriver {
     };
 
     let steer = clamp(steerAngle / Math.max(0.02, car.maxSteerAngle), -1, 1);
+    if (car.planar) {
+      // The planar model shapes the stick with input^1.15. Undo that here so the
+      // wheel reaches the angle this controller asked for instead of running
+      // ~15% short and washing wide through every corner.
+      steer = Math.sign(steer) * Math.pow(Math.abs(steer), 1 / 1.15);
+    }
     this.steerOutput += clamp(steer - this.steerOutput, -0.16, 0.16);
     steer = this.steerOutput;
 
