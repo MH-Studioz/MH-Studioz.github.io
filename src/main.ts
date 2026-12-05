@@ -378,7 +378,9 @@ async function bootApp(): Promise<void> {
       if (active) {
         race.members.forEach((member, slot) => {
           if (member.id === account?.id) return;
-          active.addRemoteCar(member.id, car, slot);
+          // Each member's own car, not the host's: the party used to show every
+          // guest in the host's class and livery.
+          active.addRemoteCar(member.id, member.car ?? car, slot);
         });
       } else {
         partyRaceActive = false;

@@ -8,6 +8,8 @@ export interface PartyMember {
   name: string;
   guest: boolean;
   isHost: boolean;
+  /** The car this member will race, so everyone sees the right class and livery. */
+  car: CarConfig;
 }
 
 export interface PartySnapshot {
@@ -22,6 +24,7 @@ export interface PartySnapshot {
 export interface PartyRaceMember {
   id: string;
   name: string;
+  car: CarConfig;
 }
 
 /** Everything both browsers need to build the same race locally. */
@@ -265,11 +268,13 @@ export class PartyClient {
     if (message.type === 'join' && message.member?.id && message.member.name) {
       const existing = this.state.members.find((m) => m.id === message.member.id);
       if (!existing) {
+        const fallbackCar = this.state.members[0]?.car;
         const member: PartyMember = {
           id: message.member.id,
           name: message.member.name.slice(0, 20),
           guest: Boolean(message.member.guest),
           isHost: false,
+          car: message.member.car ?? fallbackCar,
         };
         this.state.members.push(member);
         this.memberByPeer.set(connection.peer, member);
@@ -367,6 +372,9 @@ export class PartyClient {
   }
 }
 
-export function makePartyMember(account: { id: string; name: string; guest: boolean }): Omit<PartyMember, 'isHost'> {
-  return { id: account.id, name: account.name, guest: account.guest };
+export function makePartyMember(
+  account: { id: string; name: string; guest: boolean },
+  car: CarConfig,
+): Omit<PartyMember, 'isHost'> {
+  return { id: account.id, name: account.name, guest: account.guest, car };
 }

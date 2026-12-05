@@ -135,7 +135,7 @@ export class MultiplayerUI {
     const config = loadCarConfig();
     const cls = CAR_CLASSES[config.carClass];
     await this.client.host(
-      makePartyMember(this.account),
+      makePartyMember(this.account, config),
       this.library.selected.id,
       this.library.selected.name,
       `${config.livery.tag} · ${cls.label}`,
@@ -156,7 +156,7 @@ export class MultiplayerUI {
     this.createButton.disabled = true;
     this.joinButton.disabled = true;
     this.setStatus('CONNECTING TO PARTY…', 'connecting');
-    await this.client.join(code, makePartyMember(this.account));
+    await this.client.join(code, makePartyMember(this.account, loadCarConfig()));
     this.createButton.disabled = false;
     this.joinButton.disabled = this.codeInput.value.length !== 6;
     this.renderLobby(this.client.state);
@@ -216,7 +216,7 @@ export class MultiplayerUI {
       laps: 10,
       settings,
       car,
-      members: this.client.state.members.map((member) => ({ id: member.id, name: member.name })),
+      members: this.client.state.members.map((member) => ({ id: member.id, name: member.name, car: member.car })),
     };
     this.client.startRace(race);
     this.setStatus('RACE STARTED · LIGHTS OUT', 'live');

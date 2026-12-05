@@ -11,6 +11,7 @@ import {
   wrapU,
 } from '../tracks/trackMath';
 import { computeAero, type AeroState } from './aero';
+import { planarSteerAngle, planarSurface, stepPlanarAxles } from './planarModel';
 import { clampFrictionCircle, suspensionForce } from './raycastVehicle';
 import type { AssistSettings, SimSettings } from './settings';
 import {
@@ -267,6 +268,12 @@ export class RaceCar {
   readonly assists: AssistSettings;
   readonly sim: SimSettings;
   readonly wetness: number;
+  /** Experimental planar handling model, selected with `?physics=v3`. */
+  readonly planar: boolean;
+  /** Excess drive ratio from the planar model, 0..1. */
+  planarSpin = 0;
+  /** Body slip the planar axles last measured, radians. */
+  planarSlip = 0;
 
   pos = new Vector3();
   heading = 0;
@@ -343,6 +350,7 @@ export class RaceCar {
     this.assists = assists;
     this.sim = sim;
     this.wetness = Math.max(0, Math.min(1, wetness));
+    this.planar = sim.physicsModel === 'v3';
     this.ambient = track.night ? 19 : this.wetness > 0 ? 14 : 27;
     this.wheels = createTyreSet(config.livery.compound, this.ambient);
     this.pitCompound = config.livery.compound;
@@ -553,6 +561,11 @@ export class RaceCar {
     this.u = sample.u;
     let lateral = lateralOffset(sample, this.pos.x, this.pos.z);
     const speedAbs = Math.abs(this.vx);
+    if (this.planar) {
+      // The planar model rolls its wheels with the road: it has no per-wheel
+      // spin state of its own, but the gearbox and rev counter still need one.
+      for (const wheel of this.rigidWheels) wheel.omega = this.vx / Math.max(0.05, wheel.radius);
+    }
 
     // ------- driver inputs, braking assist --------------------------------
     this.throttle = approach(this.throttle, this.input.throttle, dt * 5.5);
@@ -598,7 +611,17 @@ export class RaceCar {
     this.steerLimit = maxSteer;
     const steerRate = 5.4 - Math.min(2.2, speedAbs * 0.014);
     this.steerCommand = approach(this.steerCommand, this.input.steer, dt * steerRate);
-    const targetSteer = this.steerCommand * maxSteer;
+    // The planar model stops the wheel at the grip angle, so all of the travel
+    // is usable; the sim deliberately asks past it so the front can wash out.
+    const targetSteer = this.planar
+      ? planarSteerAngle({
+          input: this.steerCommand,
+          speed: speedAbs,
+          mechanical: mechanicalSteer,
+          lateralAccel: availableLat,
+          wheelbase: this.spec.wheelbase,
+        })
+      : this.steerCommand * maxSteer;
     this.steerAngle = approach(this.steerAngle, targetSteer, dt * 6.5);
     if (this.damage.suspension > 0.01) {
       this.steerAngle += Math.sin(this.u * 200) * 0.006 * this.damage.suspension * this.damageScale();
@@ -637,12 +660,15 @@ export class RaceCar {
     );
 
     // ------- surfaces and grip -------------------------------------------
+    // Read through the TrackData bridge so the apex, kerb, wetness, gradient
+    // and banking all come from the circuit rather than a flat test plane.
+    const surface = planarSurface(this.track, sample, {
+      wetness: this.wetness,
+      offTrack: this.offTrack,
+      onKerb: this.onKerb,
+    });
     const gravel = this.track.surface === 'gravel';
-    const rallySurface = gravel ? 0.76 : 1;
-    const wetSurface = 1 - this.wetness * 0.1;
-    const kerbGrip = this.onKerb ? 0.94 : 1;
-    const offGrip = this.track.surface === 'gravel' ? 0.58 : 0.63;
-    const surfaceGrip = (this.offTrack ? offGrip : kerbGrip) * rallySurface * wetSurface;
+    const surfaceGrip = surface.grip;
     const mechGrip = (1 + (this.config.setup.suspensionStiffness - 50) * 0.00055) * this.spec.grip;
     const wingPenalty = 1 - (1 - avgWing) * 0.3 * this.damageScale();
     const susPenalty = 1 - this.damage.suspension * 0.16 * this.damageScale();
@@ -939,6 +965,18 @@ export class RaceCar {
         continue;
       }
 
+      if (this.planar) {
+        // The planar model makes one axle force pair below. Running the
+        // per-wheel tyre and friction-circle pass as well would be a second
+        // force pass whose totals are thrown away, so keep only the wheel
+        // state the HUD, audio and tyre temperatures read.
+        wheel.omega = vLong / Math.max(0.05, wheel.radius);
+        wheel.slipAngle = this.planarSlip;
+        wheel.lateralSlip = this.planarSlip;
+        wheel.slipRatio = wheelDriven ? this.planarSpin * 0.45 : 0;
+        continue;
+      }
+
       // Slip is measured from the wheel speed left over by the last step; the
       // tyre then reacts on the wheel and spins it down (or up) this step.
       wheel.slipRatio =
@@ -1037,6 +1075,68 @@ export class RaceCar {
       ((tyreMu(0) + tyreMu(1) + tyreMu(2) + tyreMu(3)) / 4) *
       (1 + this.aeroState.downforce / Math.max(1, mass * GRAVITY));
 
+    if (this.planar) {
+      // ------- planar model (experimental, ?physics=v3) -------------------
+      // Runs after the raycast pass and takes over the force totals. The
+      // per-wheel loop still updates wheel state for the HUD, audio and tyres.
+      const muFront = (tyreMu(0) + tyreMu(1)) / 2;
+      const muRear = (tyreMu(2) + tyreMu(3)) / 2;
+      const frontGrip =
+        (Math.max(120, this.rigidWheels[0].load) + Math.max(120, this.rigidWheels[1].load)) * muFront;
+      const rearGrip =
+        (Math.max(120, this.rigidWheels[2].load) + Math.max(120, this.rigidWheels[3].load)) * muRear;
+
+      const frontBrakeForce = Math.min(brakeTotal * bias, frontGrip * 0.98);
+      const rearBrakeForce = Math.min(brakeTotal * (1 - bias), rearGrip * 0.92);
+      const brakeForce = frontBrakeForce + rearBrakeForce;
+
+      // Traction control is a real cap here: with it off the engine may demand
+      // more than the rear tyres can put down, and the surplus becomes spin.
+      const tcsShare =
+        this.assists.tractionControl === 'off' ? 1 : this.assists.tractionControl === 'full' ? 0.82 : 0.9;
+      const drive = Math.min(driveForce, Math.max(200, rearGrip * tcsShare));
+      this.planarSpin =
+        this.assists.tractionControl === 'off'
+          ? clamp(driveForce / Math.max(200, rearGrip * 0.98) - 1, 0, 1)
+          : 0;
+
+      // Friction circle per axle: longitudinal demand eats lateral capacity.
+      // Under power the rear loses grip, its force drops, and the car rotates.
+      const frontLong = clamp(frontBrakeForce / Math.max(120, frontGrip), 0, 1);
+      const rearLong = clamp(Math.max(drive, rearBrakeForce) / Math.max(120, rearGrip), 0, 1);
+      const frontLat = frontGrip * Math.sqrt(Math.max(0.04, 1 - frontLong * frontLong));
+      const rearLat = rearGrip * Math.sqrt(Math.max(0.04, 1 - rearLong * rearLong));
+
+      const axle = stepPlanarAxles(
+        {
+          vLong: this.vx,
+          vLat: this.vy,
+          yawRate: this.yawRate,
+          steerAngle: this.steerAngle,
+          frontGrip: frontLat,
+          rearGrip: rearLat,
+          wheelbase: spec.wheelbase,
+          cgToFront: spec.wheelbase * 0.46,
+          yawInertia: spec.yawInertia,
+          mass,
+          stability: this.assists.tractionControl === 'off' ? 0.2 : 0.5,
+        },
+        dt,
+      );
+
+      const netLong = drive - Math.sign(this.vx || 1) * brakeForce;
+      // The shared integrator carries the velocity round with the body, so the
+      // body-frame centripetal term (vx * yawRate) has to come out of the force
+      // budget here. Without it a yawing car turns for free: the front axle sat
+      // at zero slip, made no force, and v3 could hold a corner on 70 N.
+      const latNet = axle.latForce - mass * this.vx * this.yawRate;
+      sumFx = fxDir.x * netLong + rgDir.x * latNet;
+      sumFy = fxDir.z * netLong + rgDir.z * latNet;
+      yawAcc = axle.yawAccel;
+      this.planarSlip = axle.slipAngle;
+      this.muLat = ((muFront + muRear) / 2) * (1 + this.aeroState.downforce / Math.max(1, mass * GRAVITY));
+    }
+
     // ------- longitudinal resistance and gravity along the slope ----------
     const speedNow = Math.hypot(worldX, worldZ);
     const roadDrag =
@@ -1052,9 +1152,8 @@ export class RaceCar {
     const dragX = speedNow > 0.4 ? -(worldX / speedNow) * roadDrag : 0;
     const dragZ = speedNow > 0.4 ? -(worldZ / speedNow) * roadDrag : 0;
     // Gravity pulls along the gradient of the surface.
-    const gradeLong = -this.sample.tangent.y * mass * GRAVITY;
-    const bankRad = (this.sample.bankDeg * Math.PI) / 180;
-    const bankAssist = -this.sample.turnSign * mass * GRAVITY * Math.sin(bankRad);
+    const gradeLong = surface.grade * mass;
+    const bankAssist = surface.bank * mass;
 
     let axWorld = (sumFx + dragX + fxDir.x * gradeLong) / mass;
     let azWorld = (sumFy + dragZ + fxDir.z * gradeLong) / mass;
