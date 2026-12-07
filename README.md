@@ -12,7 +12,7 @@ The site root is a redirect to the shelf, and the repository is published as `MH
 | 02 | [**GP 2026**](games/gp26/) | Open-wheel, GT, prototype, hypercar, stock, truck, rally and kart racing | 41 circuits · 10 cars · 2 rally stages · time trial · party |
 | 03 | [**BLIND RUN**](public/games/blind-run/) | Procedural ski descent — race friends on one seeded mountain, or ski blind with a navigator | 4 difficulties · 8-rider rooms · blind pair · challenge links |
 | 04 | [**TRACE**](games/trace/) | Circuit recognition — one unlabeled centerline, one name | 140 circuits · 10 championships · 3 difficulties · podium archive · daily · party |
-| 05 | [**OFF-BEDWARS**](games/Off-bedwars/) | Block bed war — break the enemy bed, keep yours, buy from the shop | 3 maps · 7 bots · third person · room codes |
+| 05 | [**OFF-BEDWARS**](public/games/Off-bedwars/) | Block bed war — break the enemy bed, keep yours, buy from the shop | 3 maps · 7 bots · third person · room codes |
 
 DEEP ATLAS, GP 2026 and TRACE share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. BLIND RUN is a single-file ski descent with four procedural mountains and live rooms. Scores, streaks and settings live in `localStorage`; private parties and rooms in every game use a six-digit code over PeerJS, with no account and no server of ours.
 
