@@ -10,11 +10,11 @@ The site root is a redirect to the shelf, and the repository is published as `MH
 | --- | --- | --- | --- |
 | 01 | [**DEEP ATLAS**](games/deep-atlas/) | Geography rarity game — name the most obscure real place that fits the prompt | 7,970 places · 5 modes · 3 clocks · daily · party |
 | 02 | [**GP 2026**](games/gp26/) | Open-wheel, GT, prototype, hypercar, stock, truck, rally and kart racing | 41 circuits · 10 cars · 2 rally stages · time trial · party |
-| 03 | [**BLIND RUN**](public/games/blind-run/) | Procedural ski descent — race friends on one seeded mountain, or ski blind with a navigator | 4 difficulties · 8-rider rooms · blind pair · challenge links |
+| 03 | [**BLIND RUN**](public/games/blind-run/) | Procedural ski descent — race friends on one seeded mountain, or ski blind with a navigator | 4 tiers · 13 routes · 8-rider rooms · challenge links |
 | 04 | [**TRACE**](games/trace/) | Circuit recognition — one unlabeled centerline, one name | 140 circuits · 10 championships · 3 difficulties · podium archive · daily · party |
 | 05 | [**OFF-BEDWARS**](public/games/Off-bedwars/) | Block bed war — break the enemy bed, keep yours, buy from the shop | 3 maps · 7 bots · third person · room codes |
 
-DEEP ATLAS, GP 2026 and TRACE share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. BLIND RUN is a single-file ski descent with four procedural mountains and live rooms. Scores, streaks and settings live in `localStorage`; private parties and rooms in every game use a six-digit code over PeerJS, with no account and no server of ours.
+DEEP ATLAS, GP 2026 and TRACE share the same shape: pick a mode, get a seeded set of rounds, answer against a clock, and copy an emoji result grid when the run ends. BLIND RUN is a single-file ski descent with four tiers, thirteen procedural routes and live rooms. Scores, streaks and settings live in `localStorage`; private parties and rooms in every game use a six-digit code over PeerJS, with no account and no server of ours.
 
 ## GP 2026
 
@@ -73,18 +73,18 @@ Manual gearbox and clutch are optional in Settings.
 
 A single-file ski descent at [`/games/blind-run/`](public/games/blind-run/): procedurally generated mountains, live race rooms and the original blind-navigator mode. The whole game is `public/games/blind-run/index.html`; there is no build step, no dependency install and no external asset.
 
-**Four generated mountains**
+**Four tiers, thirteen routes**
 
-Every descent is built from a six-digit seed. The same seed rebuilds the same gates, trees, rocks, chutes, grade and fog on every screen, so a room or a challenge link hands everyone the exact same line.
+Every descent is built from a six-digit seed and one route style from its tier. The same seed rebuilds the same route, palette, gates, trees, rocks, chutes, grade, fog and snow on every screen, so a room or a challenge link hands everyone the exact same line.
 
-| Tier | Length | Gates | Fog | Terrain |
-| --- | --- | --- | --- | --- |
-| **EASY** | 900–1,020 m | 8 | 28 m | Wide and forgiving; 12 rocks, no mid-slope trees |
-| **INTERMEDIATE** | 1,220–1,380 m | 10 | 20 m | Balanced gates and tree bands; 34 rocks |
-| **HARD** | 1,520–1,680 m | 12 | 16 m | Steep and tight, one chute; 52 rocks |
-| **EXPERT** | 1,780–1,940 m | 14 | 13 m | Long and dark, two chutes; 70 rocks |
+| Tier | Routes | Length | Gates | Fog | Signature terrain |
+| --- | --- | --- | --- | --- | --- |
+| **EASY** | Glade, Forest, Traverse | 900–1,020 m | 7–9 | 28 m | Wide and forgiving; sunlit rollers, tree bands or long open swings |
+| **INTERMEDIATE** | Forest, Traverse, Glade | 1,220–1,380 m | 9–11 | 20 m | Balanced gates, denser tree bands and rolling snow |
+| **HARD** | Rock Garden, Couloir, Traverse | 1,520–1,680 m | 12–13 | 16 m | Steep and tight; boulder fields, walled chutes and exposed turns |
+| **EXPERT** | Night Ridge, Ice Couloir, Whiteout, Ridge | 1,780–1,940 m | 15 | 8–13 m | Long and dark; blue ice, night silhouettes, deep snow and cliff-edge ridges |
 
-Gate count can trim on a very short seed. Generated length, grade, gate swing and obstacle placement all come from the seed.
+Gate count can trim on a very short seed. Generated length, grade, route style, gate swing, obstacle placement and palette all come from the seed.
 
 **Modes**
 
@@ -96,6 +96,7 @@ Gate count can trim on a very short seed. Generated length, grade, gate swing an
 
 | Input | Action |
 | --- | --- |
+| Touch pad | Steer, brake and tuck on touch devices |
 | A / D or Left / Right | Steer |
 | W / Up | Tuck |
 | S / Down | Brake |
@@ -166,7 +167,7 @@ npm run desktop:build
 
 `.github/workflows/deploy.yml` builds `dist/` and publishes it to GitHub Pages on every push to `main`, at **https://mh-studioz.github.io/**. The repository name is what gives the site the domain root, so Pages serves `/games/` instead of a repository prefix.
 
-The workflow needs **Settings → Pages → Source: GitHub Actions** once. It runs `npm ci`, `npm run build`, `actions/configure-pages`, then uploads `dist/` and deploys it. Because the whole site is one artifact, a push that only touches one game still rebuilds and redeploys all four.
+The workflow needs **Settings → Pages → Source: GitHub Actions** once. It runs `npm ci`, `npm run build`, `actions/configure-pages`, then uploads `dist/` and deploys it. Because the whole site is one artifact, a push that only touches one game still rebuilds and redeploys all five.
 
 Old `mh-studioz.github.io/apex-gp-2026/...` links, and bare `/deep-atlas/` links, return `public/404.html`, which forwards them to the matching new path (`/games/`, `/games/deep-atlas/`, `/games/gp26/` or `/assets/...`).
 
