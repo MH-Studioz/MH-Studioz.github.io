@@ -569,8 +569,14 @@ export class AIDriver {
     }
 
     // ------- steering (simplix SteerAngle) --------------------------------
-    // Lookahead grows with speed: `AheadDist = oLookBase + v * oLookScale`.
-    const aheadDist = clamp(12 + speed * 0.42, 12, 46);
+    // Simplix's `AheadDist = oLookBase + v * oLookScale`, but with a shorter
+    // base and slope than the reference. The old 12 + 0.42 v looked 26 m ahead
+    // at 120 km/h; on Monaco's 10 m road the aim point that far round a corner
+    // sat near the white line, so the car cut the corner and ran wide at the
+    // exit. Every lap left the road for about 4 s, always at the same corners.
+    // At 9 + 0.30 v the car holds the line and is faster everywhere: Monaco
+    // 3 s a lap quicker, and no off-track time at Marina Bay or COTA either.
+    const aheadDist = clamp(9 + speed * 0.3, 9, 38);
     const aimIndex = (index + Math.max(2, Math.round(aheadDist / ds))) % n;
     const aim = track.samples[aimIndex];
     // At walking pace the car should not lunge at a line that is several metres
