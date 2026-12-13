@@ -220,6 +220,11 @@ function buildBarriers(track: TrackData): THREE.Mesh {
   return new THREE.Mesh(geo, mat);
 }
 
+function smoothstep(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
+
 function buildPitLane(track: TrackData): THREE.Group {
   const group = new THREE.Group();
   const pts = track.pitLane;
@@ -234,8 +239,16 @@ function buildPitLane(track: TrackData): THREE.Group {
     const next = pts[Math.min(pts.length - 1, i + 1)];
     const tangent = new THREE.Vector3().subVectors(next, prev).setY(0).normalize();
     const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), tangent).normalize();
-    const a = new THREE.Vector3().copy(cur).addScaledVector(right, -width / 2);
-    const b = new THREE.Vector3().copy(cur).addScaledVector(right, width / 2);
+    // Widen the first ~70 m into an apron on the pit-wall side only. The old
+    // fixed ribbon started at full offset, so the entry was a step off the
+    // track edge; the flare gives a wide, gentle entry without covering the
+    // racing surface.
+    const t = i / Math.max(1, pts.length - 1);
+    const flare = 1 - smoothstep(Math.min(1, t / 0.06));
+    const inner = new THREE.Vector3().copy(cur).addScaledVector(right, -track.pitSide * width / 2);
+    const outer = new THREE.Vector3().copy(cur).addScaledVector(right, track.pitSide * (width / 2 + 5 * flare));
+    const a = inner;
+    const b = outer;
     positions.push(a.x, a.y + 0.03, a.z, b.x, b.y + 0.03, b.z);
     uvs.push(0, i / 4, 1, i / 4);
     if (i < pts.length - 1) {
@@ -248,7 +261,14 @@ function buildPitLane(track: TrackData): THREE.Group {
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
-  group.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: ASPHALT_TEXTURE, roughness: 0.92 })));
+  // DoubleSide: the entry apron is built from the track edge outward, so the
+  // vertex order flips between left- and right-side lanes.
+  group.add(
+    new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({ map: ASPHALT_TEXTURE, roughness: 0.92, side: THREE.DoubleSide }),
+    ),
+  );
 
   // Pit wall, garages and a lit pit box marker.
   const boxSample = track.samples[Math.round(track.pitBoxU * track.samples.length) % track.samples.length];
@@ -659,9 +679,22 @@ function buildTerrain(track: TrackData): THREE.Mesh {
     const lateral = lateralOffset(nearest, x, z);
     const surface = surfaceHeight(nearest, lateral);
     const lip = nearest.width / 2 + 3.05;
+    // The nearest sample is not always the right one at a tight loop: beside
+    // COTA's start/finish the nearest section is the higher final corner, and
+    // the terrain sat over the start straight. Drop the inner edge below the
+    // lowest road within 35 m so it can never cover asphalt.
+    let lowSurface = surface;
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[i];
+      const dx = s.pos.x - x;
+      const dz = s.pos.z - z;
+      if (dx * dx + dz * dz < 30 * 30) lowSurface = Math.min(lowSurface, s.pos.y);
+    }
     let y: number;
-    if (dist <= lip) {
-      y = surface - 0.09;
+    // A 120 m-wide ribbon on the inside of a tight loop can fold back over the
+    // next straight. Lower the whole near corridor, not just the first column.
+    if (dist <= 25) {
+      y = lowSurface - 0.3;
     } else {
       const t = Math.min(1, (dist - lip) / 120);
       const ease = t * t * (3 - 2 * t);

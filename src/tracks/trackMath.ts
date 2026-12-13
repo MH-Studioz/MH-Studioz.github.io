@@ -12,6 +12,18 @@ export function uDistance(a: number, b: number): number {
   return Math.min(d, 1 - d);
 }
 
+/**
+ * Length of a pit lane in u, in the direction of travel.
+ *
+ * A lane that ends after the start line has an exit u below its entry u and
+ * wraps (0.86 -> 0.055 is 0.195 of a lap). A lane that ends before the line
+ * has an exit above its entry u and must not wrap (Monza: 0.885 -> 0.993 is
+ * 0.108, not a full lap).
+ */
+export function pitSpan(entryU: number, exitU: number): number {
+  return exitU > entryU ? exitU - entryU : 1 + exitU - entryU;
+}
+
 export function inRangeWrap(u: number, start: number, end: number): boolean {
   const x = wrapU(u);
   const s = wrapU(start);

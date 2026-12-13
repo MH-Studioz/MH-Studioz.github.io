@@ -2,7 +2,7 @@ import { Vector3 } from 'three';
 import { buildArcChain } from './arcChain';
 import { computeRacingLine } from './racingLine';
 import { getTrackMeta } from './trackMetadata';
-import { inRangeWrap, TRACK_BARRIER_MARGIN, uDistance, wrapU } from './trackMath';
+import { inRangeWrap, pitSpan, TRACK_BARRIER_MARGIN, uDistance, wrapU } from './trackMath';
 import type {
   Corner,
   DRSZone,
@@ -200,37 +200,60 @@ function buildPitLane(
   samples: TrackSample[],
   entryU: number,
   exitU: number,
-  pitWidth: number,
+  laneOffset: number,
   side: 1 | -1,
+  trackLength: number,
 ): Vector3[] {
   const n = samples.length;
-  const span = 1 + exitU - entryU;
-  const steps = 220;
+  const span = pitSpan(entryU, exitU);
+  const laneLength = Math.max(1, span * trackLength);
+  // Build the lane as its own evenly spaced road instead of picking the nearest
+  // track sample. Walking the source samples left duplicate points and a
+  // 5-10 m stagger, which made the lane polyline kink at the box.
+  const step = 4;
+  const count = Math.max(2, Math.ceil(laneLength / step));
+  // A gentle merge over the last tenth of the lane: the centre comes back to
+  // the track edge, so a car leaves the box, holds the limiter and crosses
+  // onto the racing surface without a step.
+  const exitLen = Math.min(170, Math.max(70, laneLength * 0.12));
   const lane: Vector3[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const uUnwrapped = entryU + t * span;
-    const u = wrapU(uUnwrapped);
-    const idx = Math.round(u * n) % n;
-    const s = samples[idx];
+  for (let i = 0; i <= count; i++) {
+    const s = (i / count) * laneLength;
+    const t = s / laneLength;
+    const q = wrapU(entryU + t * span) * n;
+    const i0 = Math.floor(q) % n;
+    const f = q - Math.floor(q);
+    const a = samples[i0];
+    const b = samples[(i0 + 1) % n];
+    // Interpolate the track pose between samples, so the lane is smooth even
+    // when its offset changes along a bend.
+    const px = a.pos.x + (b.pos.x - a.pos.x) * f;
+    const py = a.pos.y + (b.pos.y - a.pos.y) * f;
+    const pz = a.pos.z + (b.pos.z - a.pos.z) * f;
+    let rx = a.right.x + (b.right.x - a.right.x) * f;
+    let rz = a.right.z + (b.right.z - a.right.z) * f;
+    const rightLen = Math.hypot(rx, rz) || 1;
+    rx /= rightLen;
+    rz /= rightLen;
+    const ry = a.right.y + (b.right.y - a.right.y) * f;
+    const barrier =
+      side > 0
+        ? a.barrierRight + (b.barrierRight - a.barrierRight) * f
+        : a.barrierLeft + (b.barrierLeft - a.barrierLeft) * f;
+    const width = a.width + (b.width - a.width) * f;
     // Keep the lane centre outside the racing surface for its full length.
     // The offset uses the barrier distance so a narrowed section still has
     // room for the lane between the racing surface and the wall.
-    const barrier = side > 0 ? s.barrierRight : s.barrierLeft;
-    const baseOffset = Math.min(pitWidth, barrier + 2.4);
-    // Taper the last tenth of the lane back to the track edge. At COTA the pit
-    // exit overlaps Turn 1: the old lane ended 4.6 m outside the asphalt, so a
-    // car leaving the box drove straight into the T1 wall unless it steered
-    // across the grass first.
-    const merge = Math.max(0, Math.min(1, (t - 0.9) / 0.1));
-    const edge = pitWidth - 4.6;
-    const offset = (baseOffset + (edge - baseOffset) * merge) * side;
+    const baseOffset = Math.min(laneOffset, barrier + 2.4);
+    const edge = Math.max(0, width / 2 - 0.6);
+    let offset = baseOffset;
+    if (s > laneLength - exitLen) {
+      const k = smoothstep((s - (laneLength - exitLen)) / exitLen);
+      offset = baseOffset + (edge - baseOffset) * k;
+    }
+    const lateral = offset * side;
     lane.push(
-      new Vector3(
-        s.pos.x + s.right.x * offset,
-        s.pos.y + s.right.y * offset + 0.12,
-        s.pos.z + s.right.z * offset,
-      ),
+      new Vector3(px + rx * lateral, py + ry * lateral + 0.12, pz + rz * lateral),
     );
   }
   return lane;
@@ -596,8 +619,8 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
   let pitSide: 1 | -1 = 1;
   if (surface !== 'gravel') {
     const laneOffset = width / 2 + 4.6;
-    const rightLane = buildPitLane(samples, pitEntryU, pitExitU, laneOffset, 1);
-    const leftLane = buildPitLane(samples, pitEntryU, pitExitU, laneOffset, -1);
+    const rightLane = buildPitLane(samples, pitEntryU, pitExitU, laneOffset, 1, length);
+    const leftLane = buildPitLane(samples, pitEntryU, pitExitU, laneOffset, -1, length);
     const rightClearance = pitClearance(samples, rightLane);
     const leftClearance = pitClearance(samples, leftLane);
     pitSide = leftClearance > rightClearance + 0.5 ? -1 : 1;

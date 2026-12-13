@@ -31,6 +31,13 @@ export const TRACK_METADATA: Record<string, TrackMeta> = {
   },
   'be-1925': {
     width: 14,
+    // Spa's pit lane runs the length of the main straight, from the exit of the
+    // Bus Stop chicane to the merge before Eau Rouge. The default entry (0.86)
+    // started before the chicane, so the lane followed the track through it and
+    // folded back on itself at a 5 m radius. Open the lane after the chicane
+    // has unwound (0.93) and keep the long run to the exit.
+    pitEntry: 0.93,
+    pitBox: 0.972,
     // Spa: the Eau Rouge / Raidillon climb, 30 m of vertical gain in ~600 m,
     // then the long descent to Les Combes and the Ardennes roll.
     elevation: [
@@ -53,6 +60,14 @@ export const TRACK_METADATA: Record<string, TrackMeta> = {
   },
   'us-2012': {
     width: 13.5,
+    // The OSM ring starts at the final loop, so the default box (0.972) sat on
+    // the tight loop and the lane turned at about 11 m radius. Run the lane
+    // down the main straight instead, where it is a straight 9 m road: entry
+    // after the last hairpin, box in the middle, and a long merge before the
+    // final corners.
+    pitEntry: 0.73,
+    pitExit: 0.93,
+    pitBox: 0.86,
     // COTA: 41 m climb from the start/finish into the Turn 1 hairpin.
     elevation: [
       { at: 0.0, height: 0 },
@@ -111,12 +126,15 @@ export const TRACK_METADATA: Record<string, TrackMeta> = {
   },
   'it-1922': {
     width: 13,
-    // Monza's pit lane runs from the exit of Parabolica to just after the
-    // Rettifilo. Keep the box before the start line so the service bay is not
-    // placed beyond the timing line on the long straight.
+    // Monza's pit lane runs from the exit of Parabolica to the end of the
+    // main straight. This outline puts the timing line inside the Rettifilo
+    // kink, so a lane that ran on to 0.048 had to follow the track through
+    // Turn 1 and Curva Grande: the offset folded back on itself at a 4 m
+    // radius and the car was thrown across the chicane. End the lane on the
+    // straight, before the turn-in.
     // Open the lane after the Parabolica has unwound, not on its exit kerb.
     pitEntry: 0.885,
-    pitExit: 0.048,
+    pitExit: 0.993,
     pitBox: 0.974,
     // Real Monza run-off: a wide gravel trap at the Rettifilo, the two
     // Lesmos, Ascari and Parabolica, instead of one 6.5 m strip everywhere.

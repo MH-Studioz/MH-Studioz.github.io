@@ -5,6 +5,7 @@ import {
   inRangeWrap,
   lateralOffset,
   nearestSampleIndex,
+  pitSpan,
   sampleAtU,
   surfaceHeight,
   trackSurfaceHeight,
@@ -471,7 +472,7 @@ export class RaceCar {
       }
     }
     const f = (best + bestT) / (lane.length - 1);
-    const span = 1 + this.track.pitExitU - this.track.pitEntryU;
+    const span = pitSpan(this.track.pitEntryU, this.track.pitExitU);
     const u = wrapU(this.track.pitEntryU + f * span);
     return { sample: sampleAtU(this.track, u), distance: Math.sqrt(bestD) };
   }
@@ -693,10 +694,10 @@ export class RaceCar {
     // Pit lane / limiter ---------------------------------------------------
     const pitZone = inRangeWrap(sample.u, this.track.pitEntryU, this.track.pitExitU);
     const laneDistance = laneProjection?.distance ?? Infinity;
-    // Stay on the lane until the car is off its surface. The lane is 3.5 m
-    // wide, so 3 m from its centre keeps a following car in it through the
-    // exit taper while a car that has driven away is no longer on a pit lap.
-    const inLane = laneDistance < 2.4;
+    // Stay on the lane until the car is off its surface. The drawn lane is
+    // 9 m wide, so 3.2 m from its centre keeps a wobbling car inside it through
+    // the merge while a car that has driven away is no longer on a pit lap.
+    const inLane = laneDistance < 3.2;
     const onPitSide = lateral * this.track.pitSide > this.track.width / 2 + 1.6;
     const pitApproach = inRangeWrap(
       sample.u,
@@ -1329,7 +1330,19 @@ export class RaceCar {
     // A car sideways against a narrow barrier can be wider than the gap between
     // the centre line and the wall. Leaving the limit negative flipped the
     // barrier side every substep and teleported the car across the road.
-    const barrierDistance = lateral >= 0 ? sample.barrierRight : sample.barrierLeft;
+    let barrierDistance = lateral >= 0 ? sample.barrierRight : sample.barrierLeft;
+    // The pit lane sits outside the normal barrier line. On the pit side,
+    // between the entry and the exit, the lane is the run-off: without this the
+    // wall stopped the car 4 m short of the lane at Monaco and Singapore, whose
+    // run-off is narrower than the lane offset, so their pit lanes could not be
+    // entered at all. 9.1 m is the outer edge of the 9 m lane ribbon.
+    if (
+      this.track.pitLane.length > 1 &&
+      lateral * this.track.pitSide >= 0 &&
+      inRangeWrap(sample.u, this.track.pitEntryU, this.track.pitExitU)
+    ) {
+      barrierDistance = Math.max(barrierDistance, this.track.width / 2 + 9.1);
+    }
     const barrierLimit = Math.max(0.6, barrierDistance - bodyHalfWidth - 0.02);
     if (!this.inPitLane && !onPitLap && Math.abs(lateral) > barrierLimit) {
       this.hitBarrier(lateral, sample, speedAbs, barrierLimit, dt);
