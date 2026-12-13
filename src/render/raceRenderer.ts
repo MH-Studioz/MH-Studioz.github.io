@@ -190,6 +190,10 @@ export class RaceRenderer {
     }
     const player = cars[playerIndex];
     if (player) {
+      // At 40 km/h a 42 m look-ahead points most of the way around a hairpin
+      // and shoves the car to the edge of the frame. Shorten it with speed.
+      const lookAhead = 14 + Math.abs(player.speed) * 0.35;
+      const ahead = sampleAtU(this.track, player.u + lookAhead / this.track.length).pos;
       this.rig.update(
         dt,
         player.pos,
@@ -197,6 +201,10 @@ export class RaceRenderer {
         player.speed,
         this.clearanceBehind(player, cars, playerIndex),
         player.config.carClass === 'truck',
+        player.steerAngle,
+        player.yawRate,
+        player.onKerb,
+        ahead,
       );
       this.rig.addShake(player.impactPulse * 0.5);
       if (this.rain) {

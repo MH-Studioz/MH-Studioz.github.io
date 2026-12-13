@@ -203,6 +203,11 @@ export class HUD {
   update(telemetry: VehicleTelemetry, session: SessionSnapshot, timings: TimingEntry[]): void {
     this.speed.textContent = String(Math.round(telemetry.speedKmh));
     this.gear.textContent = String(telemetry.gear);
+    // Glanceable cues: amber speed when the tyres slide, white gear when the
+    // engine is on the shift light.
+    const slipDeg = telemetry.tyres.reduce((max, tyre) => Math.max(max, Math.abs(tyre.slipAngle)), 0);
+    this.speed.parentElement?.classList.toggle('slip', slipDeg > 7 && telemetry.speedKmh > 35);
+    this.gear.classList.toggle('shift', telemetry.rpm > 12200);
 
     const rpmRatio = Math.max(0, Math.min(1, telemetry.rpm / 13000));
     const lit = Math.round(rpmRatio * 15);

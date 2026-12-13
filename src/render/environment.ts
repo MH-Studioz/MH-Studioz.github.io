@@ -89,6 +89,7 @@ function makeCrowdTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
   // Short terrace segments are used now, so one crowd panel fills each one.
   tex.repeat.set(1, 1);
   return tex;
@@ -563,7 +564,10 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
 
   // Ground.
   const groundTex = palette === 'desert' ? createGravelTexture() : palette === 'urban' ? null : createGrassTexture();
-  if (groundTex) groundTex.repeat.set(palette === 'desert' ? 90 : 180, palette === 'desert' ? 90 : 180);
+  if (groundTex) {
+    groundTex.repeat.set(palette === 'desert' ? 90 : 180, palette === 'desert' ? 90 : 180);
+    groundTex.anisotropy = 8;
+  }
   const groundMat = new THREE.MeshStandardMaterial({
     map: groundTex,
     color: GROUND_COLORS[palette],

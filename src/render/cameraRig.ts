@@ -28,6 +28,8 @@ export class CameraRig {
   private look = new THREE.Vector3();
   private pos = new THREE.Vector3();
   private shake = 0;
+  /** Smoothed look-into-the-corner offset, metres. */
+  private steerLook = 0;
   private initialised = false;
 
   constructor(aspect: number) {
@@ -58,10 +60,17 @@ export class CameraRig {
     speed: number,
     clearBehind = Number.POSITIVE_INFINITY,
     longCar = false,
+    steerAngle = 0,
+    yawRate = 0,
+    onKerb = false,
+    ahead?: THREE.Vector3,
   ): void {
     const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
     const right = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading));
-    const speedFov = 63 + Math.min(16, Math.abs(speed) * 0.18);
+    // The camera opens up with speed. 62 degrees at rest is already a wide
+    // chase view; the extra 18 degrees by 300 km/h is the main speed cue.
+    const speedFov = 62 + Math.min(18, Math.abs(speed) * 0.22);
+    const c = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
     if (!this.initialised) {
       this.pos.copy(carPos).addScaledVector(forward, -8).add(new THREE.Vector3(0, 3.4, 0));
@@ -70,22 +79,46 @@ export class CameraRig {
     }
 
     if (this.mode === 'chase') {
+      // Close and low: just behind the rear wing, at the height of the engine
+      // cover. The old 7.4 m / 2.7 m perch made a 300 km/h straight look like
+      // a drive in a road car.
       const desired = new THREE.Vector3().copy(carPos);
-      desired.add(new THREE.Vector3(0, longCar ? 3.5 : 2.72, 0));
-      // The pickup is nearly 6 m long; a car-sized 7.4 m camera sits almost on
-      // the tailgate and the bed fills the screen. Pull back and raise the eye
-      // so the whole truck and the road ahead stay in frame.
+      desired.add(new THREE.Vector3(0, longCar ? 3.2 : 1.78, 0));
       const back = longCar
-        ? Math.min(11.2, Math.max(9.0, clearBehind - 3.2))
-        : Math.min(7.4, Math.max(4.9, clearBehind - 3.2));
+        ? Math.min(9.8, Math.max(8.0, clearBehind - 3.2))
+        : Math.min(6.0, Math.max(4.6, clearBehind - 3.0));
       desired.addScaledVector(forward, -back);
-      const follow = 1 - Math.exp(-dt * 5.4);
-      this.pos.lerp(desired, follow);
+      const followRate = 8.2;
+      // Smoothing alone leaves the camera trailing by speed / rate: at
+      // 300 km/h that was 10 m behind the 6 m mount, so the car shrank into
+      // the distance. Feed the lag back in so the mount stays 6 m back.
+      desired.addScaledVector(forward, Math.min(13, Math.abs(speed) / followRate));
+      this.pos.lerp(desired, 1 - Math.exp(-dt * followRate));
+
       const lookTarget = new THREE.Vector3().copy(carPos);
-      lookTarget.add(new THREE.Vector3(0, longCar ? 1.05 : 0.75, 0));
-      lookTarget.addScaledVector(forward, longCar ? 14 : 12);
-      this.look.lerp(lookTarget, 1 - Math.exp(-dt * 8));
-      this.camera.fov += (speedFov - this.camera.fov) * Math.min(1, dt * 4);
+      lookTarget.add(new THREE.Vector3(0, longCar ? 1.05 : 0.8, 0));
+      lookTarget.addScaledVector(forward, longCar ? 15 : 12);
+      // Aim part-way down the road instead of straight out of the nose. On a
+      // straight this is the same line; into a corner it leads the turn and
+      // stops the camera swinging after every small heading correction.
+      if (ahead) {
+        // Lead the corner more at speed; at walking pace keep the car near the
+        // centre of the frame instead of aiming across the apex.
+        const aheadWeight = 0.3 + Math.min(0.22, Math.abs(speed) * 0.003);
+        lookTarget.lerp(
+          new THREE.Vector3(ahead.x, carPos.y + (longCar ? 1.4 : 1.0), ahead.z),
+          aheadWeight,
+        );
+      }
+      // A small extra lean into the corner. Yaw rate dominates at speed; the
+      // steering angle shows the turn at walking pace.
+      const wantLean = c(yawRate * 10 + steerAngle * 0.6, -1.8, 1.8);
+      this.steerLook += (wantLean - this.steerLook) * Math.min(1, dt * 3.2);
+      lookTarget.addScaledVector(right, this.steerLook);
+      const lookRate = 7.5;
+      lookTarget.addScaledVector(forward, Math.min(14, Math.abs(speed) / lookRate));
+      this.look.lerp(lookTarget, 1 - Math.exp(-dt * lookRate));
+      this.camera.fov += (speedFov - this.camera.fov) * Math.min(1, dt * 6);
     } else if (this.mode === 'interior' || this.mode === 'hood') {
       const rig = ONBOARD[this.mode];
       const desired = new THREE.Vector3().copy(carPos);
@@ -108,6 +141,11 @@ export class CameraRig {
       this.camera.fov += (70 - this.camera.fov) * Math.min(1, dt * 3);
     }
 
+    // Kerb rumble: a small, speed-scaled shake while a wheel is on a kerb. It
+    // is a physical cue, not a random wobble on the straights.
+    if (onKerb && Math.abs(speed) > 8) {
+      this.shake = Math.max(this.shake, Math.min(0.42, 0.12 + Math.abs(speed) * 0.003));
+    }
     this.shake = Math.max(0, this.shake - dt * 2.2);
     const jitter = this.shake * 0.16;
     this.camera.position.copy(this.pos);

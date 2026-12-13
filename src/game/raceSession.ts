@@ -168,6 +168,10 @@ export class RaceSession {
     this.prepareMode();
     this.hud.show();
     void this.audio.start();
+    // Browsers start an AudioContext suspended until the first real gesture.
+    // Without this the race ran silent even though start() had been called.
+    window.addEventListener('pointerdown', this.unlockAudio, { once: true });
+    window.addEventListener('keydown', this.unlockAudio, { once: true });
     this.audio.setMuted(this.audioMuted);
     this.lastTime = performance.now();
     this.raf = requestAnimationFrame(this.frame);
@@ -294,6 +298,10 @@ export class RaceSession {
 
   private onResize = (): void => {
     this.renderer.resize();
+  };
+
+  private unlockAudio = (): void => {
+    void this.audio.start();
   };
 
   private onBlur = (): void => {
@@ -1227,13 +1235,18 @@ export class RaceSession {
   private updateAudio(): void {
     const player = this.playerRacer;
     const telemetry = player.car.getTelemetry();
-    const slip = telemetry.tyres.reduce((max, tyre) => Math.max(max, Math.abs(tyre.slipAngle)), 0) * telemetry.speedKmh / 420;
+    // Tyre noise starts after a real slide (4 degrees), not on every loaded
+    // corner, and fades in with speed. The old max-slip-times-speed formula
+    // screamed at 5 degrees on a 300 km/h straight.
+    const slipDeg = telemetry.tyres.reduce((max, tyre) => Math.max(max, Math.abs(tyre.slipAngle)), 0);
+    const slip = clamp((slipDeg - 4) / 12, 0, 1) * clamp(telemetry.speedKmh / 160, 0, 1);
     this.audio.update({
       rpm: telemetry.rpm,
       throttle: telemetry.throttle,
       speed: telemetry.speedKmh,
-      slip: clamp(slip, 0, 1),
+      slip,
       brake: telemetry.brake,
+      kerb: player.car.onKerb ? 1 : 0,
     });
   }
 
@@ -1245,6 +1258,8 @@ export class RaceSession {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('pointerdown', this.unlockAudio);
+    window.removeEventListener('keydown', this.unlockAudio);
     this.audio.dispose();
     this.hud.hide();
     this.renderer.dispose();

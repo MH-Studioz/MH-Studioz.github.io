@@ -622,8 +622,11 @@ export class RaceCar {
     }
 
     // ------- driver inputs, braking assist --------------------------------
-    this.throttle = approach(this.throttle, this.input.throttle, dt * 5.5);
-    this.brake = approach(this.brake, this.input.brake, dt * 8);
+    // A keyboard is already an on/off switch; a long ramp on top of it made the
+    // car feel late. 18/s reaches full throttle in 55 ms and 16/s reaches full
+    // brake in 62 ms, quick enough to feel connected without a step.
+    this.throttle = approach(this.throttle, this.input.throttle, dt * 18);
+    this.brake = approach(this.brake, this.input.brake, dt * 16);
 
     if (this.assists.brakingAssist !== 'off' && speedAbs > 4) {
       const count = this.track.samples.length;
@@ -673,7 +676,9 @@ export class RaceCar {
     this.steerLimit = this.planar
       ? Math.min(mechanicalSteer, planarSteerLimit)
       : maxSteer;
-    const steerRate = 5.4 - Math.min(2.2, speedAbs * 0.014);
+    // Quick rack: full stick in ~85 ms at any speed. The old 5.4/s ramp took
+    // 185 ms and read as a heavy, disconnected wheel.
+    const steerRate = 12 - Math.min(4, speedAbs * 0.02);
     this.steerCommand = approach(this.steerCommand, this.input.steer, dt * steerRate);
     // The planar model stops the wheel at the grip angle, so all of the travel
     // is usable; the sim deliberately asks past it so the front can wash out.
@@ -686,7 +691,7 @@ export class RaceCar {
           wheelbase: this.spec.wheelbase,
         })
       : this.steerCommand * maxSteer;
-    this.steerAngle = approach(this.steerAngle, targetSteer, dt * 6.5);
+    this.steerAngle = approach(this.steerAngle, targetSteer, dt * 14);
     if (this.damage.suspension > 0.01) {
       this.steerAngle += Math.sin(this.u * 200) * 0.006 * this.damage.suspension * this.damageScale();
     }

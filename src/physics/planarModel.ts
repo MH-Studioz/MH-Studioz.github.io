@@ -70,8 +70,9 @@ export function planarSteerAngle(opts: PlanarSteerOptions): number {
   // of washing speed off. 60% past peak is enough to make the front give up.
   const pastGrip = 1 + 0.6 * Math.max(0, Math.min(1, (Math.abs(opts.input) - 0.78) / 0.22));
   const max = Math.min(opts.mechanical, gripAngle * pastGrip);
-  const s = Math.sign(opts.input) * Math.pow(Math.abs(opts.input), 1.15);
-  return s * max;
+  // Linear stick: the old 1.15 exponent shaved the first quarter of the travel,
+  // which read as a dead zone on a pad or a wheel.
+  return opts.input * max;
 }
 
 export interface PlanarAxleInput {

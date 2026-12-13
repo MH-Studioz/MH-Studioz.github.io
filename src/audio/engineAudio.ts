@@ -2,8 +2,11 @@ export interface AudioState {
   rpm: number;
   throttle: number;
   speed: number;
+  /** 0..1 tyre slide, already weighted by speed. */
   slip: number;
   brake: number;
+  /** 1 while a wheel is on a kerb. */
+  kerb: number;
 }
 
 // The page lives two directories deep (/games/gp26/), public assets stay at the site root.
@@ -34,6 +37,7 @@ export class EngineAudio {
   private tyreFilter: BiquadFilterNode | null = null;
   private tyreSource: AudioBufferSourceNode | null = null;
   private windGain: GainNode | null = null;
+  private kerbGain: GainNode | null = null;
   private synth: {
     oscillators: OscillatorNode[];
     gains: GainNode[];
@@ -55,9 +59,15 @@ export class EngineAudio {
     this.ctx = ctx;
     const master = ctx.createGain();
     master.gain.value = 0;
+    // Gentle bus compression and a 0.5 master: the old -16 dB / 4:1 setting
+    // squashed the engine into a flat, buzzy band, and the 0.55 master left no
+    // headroom for the tyre and kerb layers.
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -16;
-    comp.ratio.value = 4;
+    comp.threshold.value = -10;
+    comp.knee.value = 8;
+    comp.ratio.value = 6;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.25;
     master.connect(comp).connect(ctx.destination);
     this.master = master;
 
@@ -83,8 +93,8 @@ export class EngineAudio {
       source.playbackRate.value = 1;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 1800;
-      filter.Q.value = 1.1;
+      filter.frequency.value = 1600;
+      filter.Q.value = 0.8;
       const gain = ctx.createGain();
       gain.gain.value = 0.0;
       source.connect(filter).connect(gain).connect(master);
@@ -111,6 +121,21 @@ export class EngineAudio {
     this.tyreSource = tyreSource;
     this.tyreFilter = tyreFilter;
     this.tyreGain = tyreGain;
+
+    // Kerb rumble: low, filtered noise gated by the wheel-on-kerb flag. Without
+    // this the car went silent as it clipped a kerb, so the kerbs did not read.
+    const kerbSource = ctx.createBufferSource();
+    kerbSource.buffer = noiseBuffer(ctx, 2.2);
+    kerbSource.loop = true;
+    const kerbFilter = ctx.createBiquadFilter();
+    kerbFilter.type = 'bandpass';
+    kerbFilter.frequency.value = 260;
+    kerbFilter.Q.value = 1.1;
+    const kerbGain = ctx.createGain();
+    kerbGain.gain.value = 0;
+    kerbSource.connect(kerbFilter).connect(kerbGain).connect(master);
+    kerbSource.start();
+    this.kerbGain = kerbGain;
   }
 
   private async load(url: string): Promise<AudioBuffer | null> {
@@ -178,11 +203,16 @@ export class EngineAudio {
   async start(): Promise<void> {
     await this.init();
     if (!this.ctx || !this.master) return;
-    if (this.ctx.state === 'suspended') await this.ctx.resume();
+    try {
+      if (this.ctx.state === 'suspended') await this.ctx.resume();
+    } catch {
+      // The browser still wants a click or a key; the session retries there.
+      return;
+    }
     this.running = true;
     const now = this.ctx.currentTime;
     this.master.gain.cancelScheduledValues(now);
-    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.55, now, 0.12);
+    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.5, now, 0.12);
   }
 
   stop(): void {
@@ -195,7 +225,7 @@ export class EngineAudio {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.ctx && this.master && this.running) {
-      this.master.gain.setTargetAtTime(muted ? 0 : 0.55, this.ctx.currentTime, 0.05);
+      this.master.gain.setTargetAtTime(muted ? 0 : 0.5, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -210,29 +240,35 @@ export class EngineAudio {
     const speedNorm = Math.max(0, Math.min(1, state.speed / 95));
 
     if (this.engineSource && this.engineFilter && this.engineGain) {
-      this.engineSource.playbackRate.setTargetAtTime(0.62 + rpmNorm * 1.05, t, 0.03);
-      this.engineFilter.frequency.setTargetAtTime(1000 + state.throttle * 5200 + rpmNorm * 2200, t, 0.06);
-      this.engineGain.gain.setTargetAtTime(0.12 + state.throttle * 0.2 + speedNorm * 0.03, t, 0.05);
+      // Pitch and level both follow rpm, with throttle adding the load.
+      this.engineSource.playbackRate.setTargetAtTime(0.5 + rpmNorm * 1.5, t, 0.025);
+      this.engineFilter.frequency.setTargetAtTime(
+        900 + state.throttle * 3000 + rpmNorm * 1600,
+        t,
+        0.05,
+      );
+      this.engineGain.gain.setTargetAtTime(0.09 + rpmNorm * 0.18 + state.throttle * 0.2 + speedNorm * 0.02, t, 0.04);
     }
     if (this.synth) {
-      const base = 34 + rpmNorm * 118;
+      const base = 40 + rpmNorm * 150;
       this.synth.oscillators.forEach((osc, i) => {
         const mult = i === 0 ? 1 : i === 1 ? 2.01 : i === 2 ? 0.5 : 3.02;
-        osc.frequency.setTargetAtTime(base * mult, t, 0.035);
+        osc.frequency.setTargetAtTime(base * mult, t, 0.03);
       });
-      this.synth.filter.frequency.setTargetAtTime(700 + state.throttle * 3800 + rpmNorm * 1600, t, 0.08);
-      if (this.engineGain) this.engineGain.gain.setTargetAtTime(0.16 + state.throttle * 0.28, t, 0.06);
+      this.synth.filter.frequency.setTargetAtTime(650 + state.throttle * 2800 + rpmNorm * 1300, t, 0.07);
+      if (this.engineGain) this.engineGain.gain.setTargetAtTime(0.12 + rpmNorm * 0.16 + state.throttle * 0.25, t, 0.05);
       this.synth.turbo.frequency.setTargetAtTime(3800 + rpmNorm * 4200, t, 0.05);
-      this.synth.turboGain.gain.setTargetAtTime(state.throttle * 0.016 + speedNorm * 0.006, t, 0.1);
+      this.synth.turboGain.gain.setTargetAtTime(state.throttle * 0.012 + speedNorm * 0.004, t, 0.1);
     }
 
-    this.slip += (state.slip - this.slip) * 0.25;
+    this.slip += (state.slip - this.slip) * 0.2;
     if (this.tyreGain && this.tyreFilter) {
-      this.tyreGain.gain.setTargetAtTime(Math.min(0.55, this.slip * 0.5), t, 0.05);
-      this.tyreFilter.frequency.setTargetAtTime(1500 + this.slip * 1700, t, 0.1);
+      this.tyreGain.gain.setTargetAtTime(Math.min(0.4, this.slip * 0.42), t, 0.05);
+      this.tyreFilter.frequency.setTargetAtTime(1400 + this.slip * 1600, t, 0.1);
     }
     if (this.tyreSource) this.tyreSource.playbackRate.setTargetAtTime(0.9 + this.slip * 0.22, t, 0.1);
-    if (this.windGain) this.windGain.gain.setTargetAtTime(0.01 + speedNorm * 0.05, t, 0.15);
+    if (this.kerbGain) this.kerbGain.gain.setTargetAtTime(state.kerb * (0.045 + speedNorm * 0.075), t, 0.035);
+    if (this.windGain) this.windGain.gain.setTargetAtTime(0.01 + speedNorm * 0.055, t, 0.15);
   }
 
   dispose(): void {

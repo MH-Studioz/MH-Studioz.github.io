@@ -14,6 +14,12 @@ import {
 const ASPHALT_TEXTURE = createAsphaltTexture();
 const GRAVEL_TEXTURE = createGravelTexture();
 const GRASS_TEXTURE = createGrassTexture();
+// The camera looks a long way down the road at 300 km/h. Without anisotropic
+// filtering the asphalt and grass turn into a shimmering moiré at that angle.
+for (const texture of [ASPHALT_TEXTURE, GRAVEL_TEXTURE, GRASS_TEXTURE]) {
+  texture.anisotropy = 8;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+}
 
 function basisFor(sample: TrackSample): THREE.Matrix4 {
   return new THREE.Matrix4().makeBasis(sample.right, sample.up, sample.tangent);
@@ -915,6 +921,10 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
     color: wet ? '#8b9198' : track.night ? '#8d9096' : '#ffffff',
     roughness: track.surface === 'gravel' ? 0.99 : wet ? 0.58 : 0.93,
     metalness: 0.02,
+    // A few circuit polygons reverse their sample winding through the start
+    // loop. A single-sided ribbon then vanishes there and the car looks like it
+    // is parked on the grass; the road is a flat surface, so draw both faces.
+    side: THREE.DoubleSide,
   });
   group.add(buildRibbon(track, (s) => [-s.width / 2, s.width / 2], 0.01, asphalt, 7));
 
@@ -981,7 +991,7 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   group.add(buildTerrain(track));
 
   if (track.surface === 'asphalt') {
-    const white = new THREE.MeshStandardMaterial({ color: '#efefef', roughness: 0.6 });
+    const white = new THREE.MeshStandardMaterial({ color: '#efefef', roughness: 0.6, side: THREE.DoubleSide });
     for (const side of [-1, 1]) {
       group.add(
         buildRibbon(
