@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BLIND RUN — Procedural Descents</title>
-<meta name="description" content="Four seeded ski descents — race up to eight riders, or ski blind with a navigator. One self-contained HTML file.">
+<meta name="description" content="Four tiers and 13 seeded ski routes — race up to eight riders, or ski blind with a navigator. One self-contained HTML file.">
 <style>
   :root{
     --ink:#101619; --ink2:#1c272e; --snow:#cfd8dd; --fog:#bcc9d1;
@@ -59,6 +59,7 @@
   .autoNav .call.out{opacity:0;transition:opacity .7s ease}
   .soloTag{position:absolute;left:14px;bottom:14px;font-family:var(--mono);font-size:10px;
     letter-spacing:.24em;color:rgba(16,22,25,.62);pointer-events:none}
+  body.touch .soloTag{bottom:calc(env(safe-area-inset-bottom) + 94px)}
   .startPrompt{position:absolute;left:50%;top:52%;transform:translate(-50%,-50%);
     background:rgba(215,223,228,.85);border:1px solid rgba(16,22,25,.4);
     font-family:var(--mono);font-size:clamp(11px,1.4vw,15px);letter-spacing:.18em;
@@ -229,6 +230,23 @@
   @media(max-height:620px){h1{font-size:clamp(38px,7vw,64px)}.sheet{padding:14px 18px}
     .how li{margin:3px 0}.rule{margin:9px 0}.actions{margin-top:10px}}
 
+  /* ---------- touch ---------- */
+  .touchPad{position:fixed;left:0;right:0;bottom:0;z-index:9;display:none;
+    justify-content:space-between;align-items:flex-end;
+    padding:0 max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-right));
+    pointer-events:none;user-select:none;-webkit-user-select:none}
+  body.touch .touchPad.on{display:flex}
+  .touchCluster{display:flex;align-items:flex-end;gap:9px;pointer-events:auto}
+  .tBtn{width:clamp(56px,16vw,74px);height:clamp(56px,16vw,74px);border-radius:50%;
+    border:1px solid rgba(223,232,238,.38);background:rgba(16,22,25,.66);color:#eef4f7;
+    font-family:var(--mono);font-size:clamp(10px,2.8vw,13px);font-weight:600;letter-spacing:.06em;
+    display:flex;align-items:center;justify-content:center;touch-action:none;cursor:pointer;
+    -webkit-tap-highlight-color:transparent;backdrop-filter:blur(6px);
+    box-shadow:0 4px 16px rgba(0,0,0,.2)}
+  .tBtn.wide{width:clamp(70px,21vw,96px);border-radius:18px}
+  .tBtn.down{background:var(--warm);border-color:var(--warm);color:var(--ink);transform:scale(.95)}
+  .tBtn:focus-visible{outline:2px solid var(--warm);outline-offset:2px}
+
   /* ---------- replay ---------- */
   #replayScreen{position:absolute;inset:0;z-index:30;background:#080c0e;overflow:hidden}
   #replayScreen canvas{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated}
@@ -291,16 +309,27 @@
     </section>
   </div>
 
+  <div class="touchPad" id="touchPad" aria-hidden="true" aria-label="Touch controls">
+    <div class="touchCluster">
+      <button type="button" class="tBtn" id="tLeft" aria-label="Steer left">◀</button>
+      <button type="button" class="tBtn" id="tRight" aria-label="Steer right">▶</button>
+    </div>
+    <div class="touchCluster">
+      <button type="button" class="tBtn wide" id="tBrake" aria-label="Brake">BRAKE</button>
+      <button type="button" class="tBtn wide" id="tTuck" aria-label="Tuck">TUCK</button>
+    </div>
+  </div>
+
   <div id="titleScreen" class="screen">
     <div class="sheet">
       <div class="kicker"><span id="tCourse">INTERMEDIATE · A GENERATED DESCENT</span><span>RACE A ROOM · OR GO BLIND</span></div>
       <h1>BLIND <span>RUN</span></h1>
-      <p class="tagline">&ldquo;Four mountains. One line. Bring friends.&rdquo;</p>
+      <p class="tagline">&ldquo;Four tiers. Thirteen routes. One line. Bring friends.&rdquo;</p>
       <div class="rule"></div>
       <div class="ctrlGrid">
         <div class="ctrl"><div class="who">RACE ROOM — EVERYONE SKIS</div><div class="what">Same seeded mountain, up to eight riders, one full screen each. Host, share the six digits, and drop in together. <kbd>A</kbd><kbd>D</kbd> steer &middot; <kbd>W</kbd> tuck &middot; <kbd>S</kbd> brake.</div></div>
         <div class="ctrl"><div class="who">BLIND PAIR — TWO JOBS</div><div class="what">One skier sees about fifteen metres. One navigator joins with the code and sees the whole mountain. Talk them through the gates.</div></div>
-        <div class="ctrl wide"><div class="who">FOUR DIFFICULTIES</div><div class="what">Every run is generated from a six-digit seed: easy glades, balanced trees, hard chutes, expert darkness. The seed is the mountain &mdash; share it and race the exact same line.</div></div>
+        <div class="ctrl wide"><div class="who">FOUR DIFFICULTIES</div><div class="what">Every run is generated from a six-digit seed and one of 13 tier-route combinations: sunlit glades, tree bands, long traverses, walled couloirs, rock gardens, blue ice, night ridges and whiteouts. The seed is the mountain &mdash; share it and race the exact same line.</div></div>
       </div>
       <div class="courses" id="courseList"></div>
       <ol class="how">
@@ -435,54 +464,105 @@
   var DIFFS = [
     {
       key: 'easy', num: '01', name: 'EASY', rank: 'I',
-      sub: 'WIDE · SHORT · FORGIVING',
+      sub: '3 ROUTES · WIDE · SHORT',
       salt: 0x11a3f5, len: [900, 1020], base: .235, amp: .05,
       width: 52, widthAmp: [7, 3],
       gates: 8, gateWide: 12, gateTight: 7, gateSwing: 4.4, curveAmp: 26, curveFreq: 2.1,
       chutes: 0, bands: 1, bandStep: [10.5, 10.5], midTrees: 0, edgeTrees: 8, rocks: 12,
-      fog: [28, 62], parSpeed: 17, timePad: 26, preview: 204118
+      fog: [28, 62], parSpeed: 17, timePad: 26, preview: 204118,
+      routes: ['glade', 'forest', 'traverse']
     },
     {
       key: 'intermediate', num: '02', name: 'INTERMEDIATE', rank: 'II',
-      sub: 'BALANCED · GATES · TREES',
+      sub: '3 ROUTES · FOREST · TURNS',
       salt: 0x2b7d91, len: [1220, 1380], base: .30, amp: .075,
       width: 42, widthAmp: [9, 4],
       gates: 10, gateWide: 9.5, gateTight: 5, gateSwing: 4, curveAmp: 28, curveFreq: 2.4,
       chutes: 0, bands: 2, bandStep: [8.5, 8], midTrees: 5, edgeTrees: 18, rocks: 34,
-      fog: [20, 58], parSpeed: 19.5, timePad: 24, preview: 731904
+      fog: [20, 58], parSpeed: 19.5, timePad: 24, preview: 731904,
+      routes: ['forest', 'traverse', 'glade']
     },
     {
       key: 'hard', num: '03', name: 'HARD', rank: 'III',
-      sub: 'STEEP · TIGHT · CHUTE',
+      sub: '3 ROUTES · STEEP · ROCK',
       salt: 0x3c9e27, len: [1520, 1680], base: .38, amp: .11,
       width: 33, widthAmp: [8, 4],
       gates: 12, gateWide: 8, gateTight: 4, gateSwing: 3.4, curveAmp: 24, curveFreq: 2.6,
       chutes: 1, bands: 2, bandStep: [7, 6.5], midTrees: 9, edgeTrees: 26, rocks: 52,
-      fog: [16, 56], parSpeed: 22, timePad: 22, preview: 448200
+      fog: [16, 56], parSpeed: 22, timePad: 22, preview: 448200,
+      routes: ['garden', 'couloir', 'traverse']
     },
     {
       key: 'expert', num: '04', name: 'EXPERT', rank: 'IV',
-      sub: 'LONG · DARK · NO MERCY',
+      sub: '4 ROUTES · NIGHT · ICE · STORM',
       salt: 0x4d1b6c, len: [1780, 1940], base: .44, amp: .14,
       width: 27, widthAmp: [7, 3],
       gates: 14, gateWide: 7, gateTight: 3.2, gateSwing: 3.2, curveAmp: 22, curveFreq: 2.8,
       chutes: 2, bands: 3, bandStep: [6.2, 5.8], midTrees: 14, edgeTrees: 34, rocks: 70,
-      fog: [13, 52], parSpeed: 24, timePad: 22, preview: 915377
+      fog: [13, 52], parSpeed: 24, timePad: 22, preview: 915377,
+      routes: ['night', 'ice', 'storm', 'ridge']
     }
   ];
+  var ROUTES = {
+    glade: {
+      label: 'GLADE', sub: 'WIDE · SUN · ROLLERS', pal: 'day',
+      width: 1.16, trees: .5, rocks: .62, gates: -1, swing: 1.02, curve: .88,
+      rollers: .62, snowfall: .5
+    },
+    forest: {
+      label: 'FOREST', sub: 'TREE BANDS · TURNS · SHADE', pal: 'forest',
+      width: .94, trees: 1.75, rocks: .8, gates: 1, swing: 1.2, curve: 1.25,
+      curveFreq: 1.08, rollers: .32, snowfall: .72
+    },
+    traverse: {
+      label: 'TRAVERSE', sub: 'LONG SWINGS · EXPOSED', pal: 'high',
+      width: 1.08, trees: .8, rocks: 1.15, gates: 0, swing: 1.42, curve: 1.55,
+      curveFreq: .66, snowfall: .58
+    },
+    couloir: {
+      label: 'COULOIR', sub: 'NARROW · WALLED · STEEP', pal: 'rock',
+      width: .8, trees: .45, rocks: 1.25, gates: 1, swing: .9, curve: .95,
+      chutes: 1, grade: .045, snowfall: .55
+    },
+    garden: {
+      label: 'ROCK GARDEN', sub: 'BOULDERS · WIDE · HARD', pal: 'rock',
+      width: 1.1, trees: .45, rocks: 1.85, gates: 1, swing: 1.15, curve: 1.05,
+      rollers: .42, snowfall: .45
+    },
+    ice: {
+      label: 'ICE COULOIR', sub: 'FAST · BLUE · HARD EDGES', pal: 'ice',
+      width: .86, trees: .3, rocks: .65, gates: 1, swing: 1.35, curve: 1.2,
+      chutes: 1, grade: .05, snowfall: .85
+    },
+    night: {
+      label: 'NIGHT RIDGE', sub: 'DARK · NARROW · NO MERCY', pal: 'night',
+      width: .88, trees: 1.35, rocks: 1.1, gates: 1, swing: 1.25, curve: 1.15,
+      grade: .035, shelf: 1.7, snowfall: .72
+    },
+    storm: {
+      label: 'WHITEOUT', sub: 'LOW VIS · SNOW · WIND', pal: 'storm',
+      width: 1.02, trees: 1.1, rocks: 1.2, gates: 1, swing: 1.2, curve: 1.1,
+      fog: .58, snowfall: 1.9, shelf: 1.25
+    },
+    ridge: {
+      label: 'RIDGE', sub: 'EXPOSED · WIND · CLIFFS', pal: 'high',
+      width: .82, trees: .35, rocks: 1.3, gates: 1, swing: 1.5, curve: 1.1,
+      grade: .06, shelf: 2.2, snowfall: .62
+    }
+  };
   var RUN_ADJ = ['BLACK', 'WHITE', 'IRON', 'HOLLOW', 'FROZEN', 'LOST', 'GREY', 'NORTH',
     'DEAD', 'SILENT', 'BROKEN', 'LAST'];
   var RUN_NOUN = ['FALL', 'SPUR', 'RIDGE', 'CHUTE', 'BOWL', 'GULLY', 'FACE', 'TRAVERSE',
     'HOOK', 'STEPS', 'TEETH', 'SHOULDER'];
 
-  function genGrade(D, R, zmax, finishZ) {
+  function genGrade(D, R, zmax, finishZ, extra) {
     var pts = [[0, Math.round(D.base * .82 * 1000) / 1000]];
     var phase = R() * TAU, phase2 = R() * TAU;
     var pitchZ = finishZ * (.48 + R() * .2);
     var step = 80 + R() * 45;
     for (var z = step; z < finishZ - 95; z += step) {
       var t = z / finishZ;
-      var g = D.base;
+      var g = D.base + (extra || 0);
       g += D.amp * (.62 * Math.sin(t * 8.4 + phase) + .38 * Math.sin(t * 15.3 + phase2));
       g += D.amp * .95 * Math.exp(-Math.pow((z - pitchZ) / 90, 2));
       g -= D.amp * .32 * Math.exp(-Math.pow((z - finishZ * .26) / 55, 2));
@@ -499,14 +579,40 @@
     var D = DIFFS[idx];
     seed = (seed >>> 0) || D.preview;
     var R = makeRng((seed ^ D.salt) >>> 0);
+    var routeKey = D.routes[(R() * D.routes.length) | 0];
+    var RS = ROUTES[routeKey];
     var finishZ = Math.round(lerp(D.len[0], D.len[1], R()) / 10) * 10;
     var zmax = finishZ + 170;
     var par = Math.round(finishZ / D.parSpeed);
     var timeLimit = par + D.timePad;
     var jumpZ = Math.round(finishZ * (.53 + R() * .12));
+    var features = [];
+    if (RS.rollers) {
+      var rollers = 1 + ((R() * 2) | 0);
+      for (var fr = 0; fr < rollers; fr++) {
+        var fz = Math.round(finishZ * (.24 + R() * .54));
+        if (Math.abs(fz - jumpZ) < 42) fz = Math.min(finishZ - 70, jumpZ + 58);
+        features.push({
+          t: 'roller', z: fz, len: Math.round(42 + R() * 46),
+          amp: RS.rollers * (.75 + R() * .5), phase: R() * TAU
+        });
+      }
+    }
+    if (RS.shelf) {
+      var shelves = 1 + (R() < .45 ? 1 : 0);
+      for (var fs = 0; fs < shelves; fs++) {
+        var sz = Math.round(finishZ * (.28 + R() * .5));
+        if (Math.abs(sz - jumpZ) < 46) sz = Math.min(finishZ - 70, jumpZ + 62);
+        features.push({
+          t: 'shelf', z: sz, len: Math.round(16 + R() * 18),
+          amp: RS.shelf * (.72 + R() * .45)
+        });
+      }
+    }
     var chutes = [];
-    for (var c = 0; c < D.chutes; c++) {
-      var cz = Math.round(finishZ * (.28 + c * .24 + R() * .1));
+    var chuteCount = Math.max(0, (D.chutes | 0) + (RS.chutes | 0));
+    for (var c = 0; c < chuteCount; c++) {
+      var cz = Math.round(finishZ * (.28 + c * .2 + R() * .1));
       chutes.push([
         cz,
         Math.min(finishZ - 100, cz + Math.round(150 + R() * 170)),
@@ -514,7 +620,8 @@
       ]);
     }
     var bands = [];
-    for (var b = 0; b < D.bands; b++) {
+    var bandCount = Math.max(0, D.bands + (routeKey === 'forest' ? 1 : 0) - (routeKey === 'glade' ? 1 : 0));
+    for (var b = 0; b < bandCount; b++) {
       var bz = Math.round(finishZ * (.2 + b * .23 + R() * .1));
       bands.push({
         z0: bz,
@@ -525,24 +632,34 @@
     }
     var gateStart = Math.round(85 + R() * 45);
     var gateEnd = Math.round(finishZ - 95 - R() * 45);
-    var gates = D.gates;
+    var gates = Math.max(5, D.gates + (RS.gates | 0));
     while (gates > 5 && (gateEnd - gateStart) / (gates - 1) < 46) gates--;
+    var gateScale = RS.width < .95 ? .92 : 1;
+    var fogMul = RS.fog || 1;
     return {
       diff: idx, id: D.key, num: D.num, name: D.name, rank: D.rank, sub: D.sub,
+      route: routeKey, routeLabel: RS.label, routeSub: RS.sub, pal: RS.pal,
+      features: features, snowfall: RS.snowfall || 1,
       runName: RUN_ADJ[(R() * RUN_ADJ.length) | 0] + ' ' + RUN_NOUN[(R() * RUN_NOUN.length) | 0],
       seed: seed, zmax: zmax, finishZ: finishZ, timeLimit: timeLimit, par: par,
-      jumpZ: jumpZ, grade: genGrade(D, R, zmax, finishZ),
+      jumpZ: jumpZ, grade: genGrade(D, R, zmax, finishZ, RS.grade || 0),
       width: [
-        Math.round((D.width + R() * 4) * 10) / 10,
+        Math.round((D.width * RS.width + R() * 4) * 10) / 10,
         Math.round((D.widthAmp[0] + R() * 3) * 10) / 10,
         Math.round((D.widthAmp[1] + R() * 2) * 10) / 10
       ],
       chutes: chutes,
       gateStart: gateStart, gateEnd: gateEnd, gates: gates,
-      gateWide: D.gateWide, gateTight: D.gateTight, gateSwing: D.gateSwing,
-      curveAmp: D.curveAmp, curveFreq: D.curveFreq,
-      bands: bands, edgeTrees: D.edgeTrees, midTrees: D.midTrees, rocks: D.rocks,
-      fog: D.fog
+      gateWide: Math.round(D.gateWide * gateScale * 10) / 10,
+      gateTight: Math.round(D.gateTight * gateScale * 10) / 10,
+      gateSwing: Math.round(D.gateSwing * RS.swing * 10) / 10,
+      curveAmp: Math.round(D.curveAmp * RS.curve * 10) / 10,
+      curveFreq: Math.round(D.curveFreq * (RS.curveFreq || 1) * 10) / 10,
+      bands: bands,
+      edgeTrees: Math.round(D.edgeTrees * RS.trees),
+      midTrees: Math.round(D.midTrees * RS.trees),
+      rocks: Math.round(D.rocks * RS.rocks),
+      fog: [Math.max(8, D.fog[0] * fogMul), Math.max(24, D.fog[1] * fogMul)]
     };
   }
   var COURSES = DIFFS.map(function (D, i) { return makeCourse(i, D.preview); });
@@ -553,9 +670,62 @@
     fog: [178, 192, 202], fogClear: [201, 215, 223],
     sky: [106, 123, 136], skyClear: [139, 168, 191],
     tree: [15, 21, 24], tree2: [24, 33, 37],
+    rock: [49, 62, 71], ridge: [122, 140, 153], ridge2: [102, 120, 134],
     red: [196, 58, 46], warm: [232, 164, 92],
     ski: [211, 220, 226]
   };
+  function tintPal(o) {
+    var p = {};
+    for (var k in PAL) p[k] = PAL[k];
+    for (var t in o) p[t] = o[t];
+    return p;
+  }
+  var PALETTES = {
+    day: PAL,
+    forest: tintPal({
+      snow: [142, 160, 170], snowDark: [108, 126, 136],
+      fog: [148, 166, 174], fogClear: [178, 196, 201],
+      sky: [86, 107, 116], skyClear: [118, 148, 161],
+      tree: [8, 18, 14], tree2: [17, 36, 28],
+      rock: [45, 57, 56], ridge: [98, 118, 113], ridge2: [80, 100, 96]
+    }),
+    high: tintPal({
+      snow: [176, 190, 201], snowDark: [140, 158, 171],
+      fog: [188, 202, 214], fogClear: [211, 224, 232],
+      sky: [72, 104, 136], skyClear: [116, 157, 194],
+      tree: [18, 26, 30], tree2: [29, 41, 47],
+      rock: [58, 64, 72], ridge: [112, 132, 150], ridge2: [92, 112, 130]
+    }),
+    rock: tintPal({
+      snow: [158, 162, 158], snowDark: [126, 132, 130],
+      fog: [165, 166, 162], fogClear: [190, 194, 191],
+      sky: [94, 100, 104], skyClear: [126, 139, 146],
+      tree: [22, 26, 22], tree2: [34, 40, 34],
+      rock: [66, 58, 50], ridge: [112, 112, 106], ridge2: [94, 94, 88]
+    }),
+    ice: tintPal({
+      snow: [177, 198, 210], snowDark: [141, 168, 183],
+      fog: [186, 206, 218], fogClear: [211, 228, 236],
+      sky: [104, 140, 164], skyClear: [150, 188, 212],
+      tree: [20, 32, 38], tree2: [32, 49, 57],
+      rock: [58, 74, 86], ridge: [116, 144, 160], ridge2: [96, 124, 140]
+    }),
+    night: tintPal({
+      snow: [105, 124, 143], snowDark: [76, 94, 112],
+      fog: [45, 60, 78], fogClear: [66, 84, 104],
+      sky: [12, 20, 33], skyClear: [31, 45, 66],
+      tree: [5, 10, 14], tree2: [9, 16, 22],
+      rock: [30, 39, 50], ridge: [38, 52, 68], ridge2: [28, 40, 54]
+    }),
+    storm: tintPal({
+      snow: [190, 201, 209], snowDark: [158, 172, 182],
+      fog: [204, 213, 219], fogClear: [218, 226, 231],
+      sky: [164, 179, 190], skyClear: [193, 209, 218],
+      tree: [40, 50, 54], tree2: [54, 66, 71],
+      rock: [76, 88, 94], ridge: [158, 171, 179], ridge2: [140, 154, 164]
+    })
+  };
+  var CUR = PAL;
 
   /* ============================================================
      TERRAIN
@@ -587,6 +757,16 @@
     h += 2.4 * Math.exp(-Math.pow((z - jz * .41) / 17, 2));
     h += 2.5 * smooth(jz - 30, jz, z) - 4.6 * smooth(jz, jz + 15, z) + 1.9 * smooth(jz + 15, jz + 50, z);
     h += 0.22 * Math.sin(z * 0.21) + 0.11 * Math.sin(z * 0.53 + 1.7);
+    var fs = w.def.features || [];
+    for (var i = 0; i < fs.length; i++) {
+      var f = fs[i];
+      if (f.t === 'roller') {
+        var u = (z - f.z) / f.len;
+        if (u > 0 && u < 1) h += f.amp * Math.sin(u * Math.PI * 2.15 + f.phase) * Math.sin(u * Math.PI);
+      } else if (f.t === 'shelf') {
+        h += f.amp * (smooth(f.z - f.len, f.z, z) - smooth(f.z, f.z + f.len, z));
+      }
+    }
     return h;
   }
   function halfOf(w, z) {
@@ -926,7 +1106,9 @@
     roomMap: $('#roomMap'), riderName: $('#riderName'), riderList: $('#riderList'),
     raceBoard: $('#raceBoard'), raceCount: $('#raceCount'),
     raceWrap: $('#raceWrap'), raceRows: $('#raceRows'), raceNote: $('#raceNote'),
-    raceMeta: $('#raceMeta'), btnChallenge: $('#btnChallenge'), rCompare: $('#rCompare')
+    raceMeta: $('#raceMeta'), btnChallenge: $('#btnChallenge'), rCompare: $('#rCompare'),
+    touchPad: $('#touchPad'), tLeft: $('#tLeft'), tRight: $('#tRight'),
+    tBrake: $('#tBrake'), tTuck: $('#tTuck')
   };
   var CHIPS = [];
   function buildChips(n) {
@@ -1506,7 +1688,7 @@
         var varn = (hash2(i * 1.3, j * 2.1) - .5) * 0.085;
         var ripple = Math.sin(x0 * 0.37 + z0 * 0.19) * 0.055;
         var shade = 0.83 + 0.22 * ny - 0.2 * (gx / nl) + 0.06 * (gz2 / nl) + varn + ripple;
-        var col = PAL.snow;
+        var col = CUR.snow;
         addTri(x0, y00, z0, x0, y01, z1, x1, y10, z0, col, shade);
         addTri(x1, y10, z0, x0, y01, z1, x1, y11, z1, col, shade * 0.995);
       }
@@ -1550,7 +1732,7 @@
       for (var p = 0; p < 4; p++) {
         var a = pts[p], b = pts[(p + 1) % 4];
         addTri(a[0], H(a[0], a[1]) - .08, a[1], b[0], H(b[0], b[1]) - .08, b[1],
-          rk.x, apexY, rk.z, [49, 62, 71], 0.92 + p * 0.06);
+          rk.x, apexY, rk.z, CUR.rock, 0.92 + p * 0.06);
       }
     }
   }
@@ -1571,10 +1753,10 @@
       var nearW = tr.w * clamp(0.55 + nearD * 0.055, 0.72, 1);
       var shade = 0.9 + tr.s * 0.18;
       ALPHA = nearA;
-      addBillboard(tr.x, tr.z, nearW, tr.h, by - 0.25, PAL.tree, shade, 2);
+      addBillboard(tr.x, tr.z, nearW, tr.h, by - 0.25, CUR.tree, shade, 2);
       addTri(tr.x - VIEW.hx * .12, by - .2, tr.z - VIEW.hz * .12,
         tr.x + VIEW.hx * .12, by - .2, tr.z + VIEW.hz * .12,
-        tr.x, by + tr.h * .3, tr.z, PAL.tree2, .8);
+        tr.x, by + tr.h * .3, tr.z, CUR.tree2, .8);
       ALPHA = 1;
     }
   }
@@ -1787,15 +1969,17 @@
     ctx.restore();
   }
   function vignetteFor(W, Hh) {
-    var key = W + 'x' + Hh;
+    var fc = VIEW.fogCol;
+    var key = W + 'x' + Hh + ':' + fc.join(',');
     if (vignetteKey === key && vignette) return vignette;
     var g = document.createElement('canvas');
     g.width = W; g.height = Hh;
     var c = g.getContext('2d');
     var grad = c.createRadialGradient(W * .5, Hh * .55, Math.min(W, Hh) * .16, W * .5, Hh * .55, Math.max(W, Hh) * .78);
-    grad.addColorStop(0, 'rgba(185,199,208,0)');
-    grad.addColorStop(0.55, 'rgba(185,199,208,0.14)');
-    grad.addColorStop(1, 'rgba(185,199,208,0.62)');
+    var rgb = (fc[0] | 0) + ',' + (fc[1] | 0) + ',' + (fc[2] | 0);
+    grad.addColorStop(0, 'rgba(' + rgb + ',0)');
+    grad.addColorStop(0.55, 'rgba(' + rgb + ',0.14)');
+    grad.addColorStop(1, 'rgba(' + rgb + ',0.62)');
     c.fillStyle = grad;
     c.fillRect(0, 0, W, Hh);
     vignette = g; vignetteKey = key;
@@ -1812,6 +1996,8 @@
     ctx.fillText(text, x, y);
   }
   function drawSkierView(ctx, W, Hh, st, c, time, replayMode) {
+    if (window.__br && window.__br.noDraw) return;
+    CUR = PALETTES[WORLD.def.pal] || PAL;
     TRIS = [];
     VIEW.hasLamp = false;
     var clear = smooth(WORLD.finishZ - 340, WORLD.finishZ - 40, st.z);
@@ -1819,9 +2005,9 @@
     var fogFar = WORLD.def.fog ? WORLD.def.fog[1] : 58;
     var fogD = lerp(fogNear, fogFar, clear);
     var fogCol = [
-      lerp(PAL.fog[0], PAL.fogClear[0], clear),
-      lerp(PAL.fog[1], PAL.fogClear[1], clear),
-      lerp(PAL.fog[2], PAL.fogClear[2], clear)
+      lerp(CUR.fog[0], CUR.fogClear[0], clear),
+      lerp(CUR.fog[1], CUR.fogClear[1], clear),
+      lerp(CUR.fog[2], CUR.fogClear[2], clear)
     ];
     setView(
       c.px + c.ox, c.py + c.oy, c.pz + c.oz,
@@ -1830,9 +2016,9 @@
     );
     // sky
     var skyTop = [
-      lerp(PAL.sky[0], PAL.skyClear[0], clear),
-      lerp(PAL.sky[1], PAL.skyClear[1], clear),
-      lerp(PAL.sky[2], PAL.skyClear[2], clear)
+      lerp(CUR.sky[0], CUR.skyClear[0], clear),
+      lerp(CUR.sky[1], CUR.skyClear[1], clear),
+      lerp(CUR.sky[2], CUR.skyClear[2], clear)
     ];
     var sg = ctx.createLinearGradient(0, 0, 0, Hh);
     sg.addColorStop(0, 'rgb(' + (skyTop[0] | 0) + ',' + (skyTop[1] | 0) + ',' + (skyTop[2] | 0) + ')');
@@ -1863,7 +2049,7 @@
         ctx.moveTo(rid[0][0], rid[0][1]);
         for (var q = 1; q < rid.length; q++) ctx.lineTo(rid[q][0], rid[q][1]);
         ctx.closePath();
-        ctx.fillStyle = 'rgb(122,140,153)';
+        ctx.fillStyle = 'rgb(' + CUR.ridge[0] + ',' + CUR.ridge[1] + ',' + CUR.ridge[2] + ')';
         ctx.fill();
         ctx.globalAlpha = 0.5 * clear;
         ctx.beginPath();
@@ -1876,7 +2062,7 @@
         }
         ctx.lineTo(W, Hh);
         ctx.closePath();
-        ctx.fillStyle = 'rgb(102,120,134)';
+        ctx.fillStyle = 'rgb(' + CUR.ridge2[0] + ',' + CUR.ridge2[1] + ',' + CUR.ridge2[2] + ')';
         ctx.fill();
         ctx.restore();
       }
@@ -1958,7 +2144,7 @@
     }
 
     // snow / fog
-    drawSnow(ctx, W, Hh, st, lerp(1, .3, clear));
+    drawSnow(ctx, W, Hh, st, lerp(1, .3, clear) * (WORLD.def.snowfall || 1));
     ctx.drawImage(vignetteFor(W, Hh), 0, 0);
 
     // speed edge streaks
@@ -2286,6 +2472,7 @@
     el.result.classList.toggle('hidden', name !== 'result');
     el.replay.classList.toggle('hidden', name !== 'replay');
     el.split.classList.toggle('hidden', name === 'replay');
+    updateTouchUI();
   }
   var COURSE_BTNS = [];
   function buildCourseList() {
@@ -2307,7 +2494,7 @@
     var d = COURSES[game.course];
     var wd = WORLD ? WORLD.def : d;
     for (var i = 0; i < COURSE_BTNS.length; i++) COURSE_BTNS[i].classList.toggle('sel', i === game.course);
-    el.tCourse.textContent = wd.name + ' · ' + wd.runName + ' · ' + wd.finishZ + ' M';
+    el.tCourse.textContent = wd.name + ' · ' + (wd.routeLabel || 'GENERATED') + ' · ' + wd.finishZ + ' M';
     el.tMeta.textContent = game.target
       ? 'TARGET ' + fmt(game.target) + ' · SEED ' + wd.seed
       : 'SEED ' + wd.seed + ' · PAR ' + fmtShort(wd.par) + ' · LIMIT ' + fmtShort(wd.timeLimit);
@@ -2408,7 +2595,7 @@
     var guest = mode === 'room-guest';
     var solo = mode === 'solo';
     el.rTitle.textContent = finished ? 'RUN COMPLETE' : 'RUN FAILED';
-    el.rKicker.textContent = def.name + ' · ' + def.runName + ' · RUN REPORT';
+    el.rKicker.textContent = def.name + ' · ' + (def.routeLabel || def.runName) + ' · RUN REPORT';
     el.rGrade.textContent = g.g;
     el.rVerdict.textContent = finished ? g.t : 'THE CLOCK BEAT YOU DOWN';
     el.rTime.textContent = fmt(time);
@@ -2735,7 +2922,7 @@
   }
   function roomMapText() {
     var d = WORLD ? WORLD.def : COURSES[game.course];
-    return d.name + ' · ' + d.runName + ' · ' + d.finishZ + ' M · ' +
+    return d.name + ' · ' + (d.routeLabel || 'GENERATED') + ' · ' + d.runName + ' · ' + d.finishZ + ' M · ' +
       WORLD.gates.length + ' GATES · SEED ' + d.seed;
   }
 
@@ -2797,11 +2984,11 @@
       el.roomTitle.textContent = room.mode === 'race' ? 'RACE ROOM' : 'HOST A BLIND PAIR';
       el.roomKicker.textContent = room.mode === 'race' ? 'RACE · YOU HOST' : 'BLIND PAIR · YOU SKI';
       el.roomWait.textContent = room.mode === 'pair'
-        ? 'DESCENT: ' + d.name + ' · ' + d.runName + (room.linked ? ' · NAVIGATOR LINKED' : ' · WAITING FOR NAVIGATOR…')
+        ? 'DESCENT: ' + d.name + ' · ' + (d.routeLabel || 'GENERATED') + ' · ' + d.runName + (room.linked ? ' · NAVIGATOR LINKED' : ' · WAITING FOR NAVIGATOR…')
         : 'RIDERS ' + (room.conns.length + 1) + ' / ' + RIDER_MAX + ' · ' +
           (room.racing ? 'RACE RUNNING' : 'WAITING TO START');
       if (room.mode === 'pair') {
-        el.roomWait.textContent = 'DESCENT: ' + d.name + ' · ' + d.runName +
+        el.roomWait.textContent = 'DESCENT: ' + d.name + ' · ' + (d.routeLabel || 'GENERATED') + ' · ' + d.runName +
           (room.linked ? ' · NAVIGATOR LINKED' : ' · WAITING FOR NAVIGATOR…');
       }
     } else {
@@ -3540,7 +3727,7 @@
     var time = me ? me.time : (race.finished ? (S.finishClock || S.time) : 0);
     race.personal = me || { hit: S.hit, crashes: S.crashes, top: S.top };
     el.rTitle.textContent = finished ? 'RACE FINISHED' : 'RACE OVER';
-    el.rKicker.textContent = WORLD.def.name + ' · ' + WORLD.def.runName + ' · RACE';
+    el.rKicker.textContent = WORLD.def.name + ' · ' + (WORLD.def.routeLabel || WORLD.def.runName) + ' · RACE';
     el.rGrade.textContent = finished ? ordinal(place) : 'DNF';
     el.rVerdict.textContent = finished ? ('OF ' + rows.length + ' RIDERS') : (rows.length + ' RIDERS · NO TIME');
     el.rTime.textContent = finished ? fmt(time) : '—';
@@ -3856,6 +4043,7 @@
      INPUT
   ============================================================ */
   var keys = { left: false, right: false, tuck: false, brake: false };
+  var TOUCH_BTNS = [];
   function readInput() {
     return {
       steer: (keys.right ? 1 : 0) - (keys.left ? 1 : 0),
@@ -3863,7 +4051,50 @@
       any: keys.left || keys.right || keys.tuck || keys.brake
     };
   }
-  function clearKeys() { keys.left = keys.right = keys.tuck = keys.brake = false; }
+  function clearKeys() {
+    keys.left = keys.right = keys.tuck = keys.brake = false;
+    for (var i = 0; i < TOUCH_BTNS.length; i++) TOUCH_BTNS[i].classList.remove('down');
+  }
+  function updateTouchUI() {
+    if (!el.touchPad) return;
+    var show = document.body.classList.contains('touch') && game.mode === 'run' &&
+      !(game.play === 'room' && room.role === 'guest');
+    el.touchPad.classList.toggle('on', show);
+    el.touchPad.setAttribute('aria-hidden', show ? 'false' : 'true');
+  }
+  function initTouchControls() {
+    var coarse = !!(window.matchMedia &&
+      (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(any-pointer: coarse)').matches));
+    if (!coarse && !(navigator.maxTouchPoints > 1)) return;
+    document.body.classList.add('touch');
+    el.startPrompt.innerHTML = 'TAP <b>TUCK</b> TO DROP IN';
+    var pairs = [[el.tLeft, 'left'], [el.tRight, 'right'], [el.tBrake, 'brake'], [el.tTuck, 'tuck']];
+    for (var i = 0; i < pairs.length; i++) {
+      (function (btn, keyName) {
+        if (!btn) return;
+        TOUCH_BTNS.push(btn);
+        var held = 0;
+        function down(e) {
+          e.preventDefault();
+          try { btn.setPointerCapture(e.pointerId); } catch (err) {}
+          if (!held) { keys[keyName] = true; btn.classList.add('down'); }
+          held++;
+          sfx.init();
+        }
+        function up() {
+          if (!held) return;
+          held--;
+          if (!held) { keys[keyName] = false; btn.classList.remove('down'); }
+        }
+        btn.addEventListener('pointerdown', down, { passive: false });
+        btn.addEventListener('pointerup', up, { passive: false });
+        btn.addEventListener('pointercancel', up, { passive: false });
+        btn.addEventListener('lostpointercapture', up, { passive: false });
+        btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+      })(pairs[i][0], pairs[i][1]);
+    }
+    updateTouchUI();
+  }
   window.addEventListener('keydown', function (e) {
     var code = e.code;
     if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight' || code === 'Space') {
@@ -4136,13 +4367,14 @@
   el.split.classList.add('skiOnly');
   idleState();
   showScreen('title');
+  initTouchControls();
   resizeAll();
   syncHud();
   if (/(^|[#&])dev\b/.test(location.hash)) {
     window.__br = {
       get S() { return S; },
       get WORLD() { return WORLD; },
-      COURSES: COURSES, DIFFS: DIFFS, room: room, race: race,
+      COURSES: COURSES, DIFFS: DIFFS, ROUTES: ROUTES, PALETTES: PALETTES, room: room, race: race, keys: keys,
       get game() { return game; },
       makeCourse: makeCourse, loadCourse: loadCourse,
       startRun: startRun, startRace: startRace, enterRace: enterRace,
