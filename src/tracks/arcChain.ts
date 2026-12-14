@@ -80,6 +80,42 @@ function removeCusps(input: P[]): P[] {
 }
 
 /**
+ * Round a hairpin that the source ring crammed onto one or two vertices.
+ * The Red Bull Ring's Remus corner turns 128 degrees at a single point with
+ * 10 m edges. The cusp pass drops that apex, which leaves a 113 degree V, and
+ * the fillet fitter can only cut a radius under 4 m from it - around half the
+ * road width, so the ribbon folds and no car can hold the line. Averaging the
+ * sharp vertices with their neighbours spreads the same total turn over enough
+ * points for the fitter to cut a driveable arc. Two passes is the balance: more
+ * passes round the apex further but narrow the road where the hairpin legs run
+ * close together.
+ */
+function roundSpikes(input: P[]): P[] {
+  let pts = input.slice();
+  for (let pass = 0; pass < 2; pass++) {
+    const n = pts.length;
+    if (n < 8) break;
+    const out = pts.map((p) => ({ x: p.x, z: p.z }));
+    let changed = false;
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n];
+      const here = pts[i];
+      const next = pts[(i + 1) % n];
+      const { angle } = deflection(prev, here, next);
+      // Only short, sharp spikes: a real hairpin is built from many points, and
+      // a wide-angle bend must keep its shape.
+      const shortEdge = Math.min(dist(prev, here), dist(here, next)) < 30;
+      if (Math.abs(angle) < 1.4 || !shortEdge) continue;
+      out[i] = { x: (prev.x + 2 * here.x + next.x) / 4, z: (prev.z + 2 * here.z + next.z) / 4 };
+      changed = true;
+    }
+    pts = out;
+    if (!changed) break;
+  }
+  return pts;
+}
+
+/**
  * Drop duplicate and near-collinear vertices. Collinear noise is what makes a
  * fillet flicker between segments, and duplicate points create a zero-length
  * edge whose tangent is undefined.
@@ -145,7 +181,8 @@ export function buildArcChain(points: Vector3[], step: number, minRadius: number
   // first lets a whole corner share one arc; the cusp pass has to run before
   // this or a data spur is smeared across two ordinary-looking corners.
   const source = removeCusps(points.map((p) => ({ x: p.x, z: p.z })));
-  const ring = simplifyRing(resampleRing(source, Math.max(12, step * 2.4)), 0.15);
+  const rounded = roundSpikes(source);
+  const ring = simplifyRing(resampleRing(rounded, Math.max(12, step * 2.4)), 0.15);
   const n = ring.length;
   if (n < 4) {
     const flat = points.map((p) => ({ x: p.x, z: p.z }));

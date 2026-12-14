@@ -290,6 +290,73 @@ function pitClearance(samples: TrackSample[], lane: Vector3[]): number {
 }
 
 /**
+ * Open a hairpin that the source ring maps as a fold. The Red Bull Ring's
+ * Remus corner comes back within 2 m of its own approach, so a 12.5 m road
+ * cannot fit: the width taper had to squeeze it to 7 m to stop the ribbon
+ * overlapping. A real hairpin has wide asphalt, so push the two legs apart
+ * until the full width fits. The push is smoothed over 45 m either way so the
+ * straights bend gently into the wider hairpin instead of kinking.
+ */
+function openPinch(points: Vector3[], minGap: number, ds: number): void {
+  const n = points.length;
+  if (n < 64) return;
+  // Ignore points close in lap distance: they are the same run of road.
+  const skip = Math.max(20, Math.round(110 / ds));
+  const half = Math.max(4, Math.round(45 / ds));
+  for (let pass = 0; pass < 12; pass++) {
+    const dx = new Float32Array(n);
+    const dz = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = points[i];
+      let best = minGap;
+      let near = -1;
+      for (let k = skip; k <= n - skip; k++) {
+        const j = (i + k) % n;
+        const b = points[j];
+        // Bridges cross the road below them, not beside it.
+        if (Math.abs(a.y - b.y) > 4.5) continue;
+        const d = Math.hypot(a.x - b.x, a.z - b.z);
+        if (d < best) {
+          best = d;
+          near = j;
+        }
+      }
+      if (near < 0) continue;
+      const b = points[near];
+      const d = Math.max(0.01, Math.hypot(a.x - b.x, a.z - b.z));
+      // Half the gap each side; both legs run this loop, so the pair opens at
+      // the full rate. Cap one pass so the smoothing can keep up.
+      const push = Math.min(4, (minGap - d) * 0.5);
+      dx[i] = ((a.x - b.x) / d) * push;
+      dz[i] = ((a.z - b.z) / d) * push;
+    }
+    const sx = new Float32Array(n);
+    const sz = new Float32Array(n);
+    let biggest = 0;
+    for (let i = 0; i < n; i++) {
+      let ax = 0;
+      let az = 0;
+      let total = 0;
+      for (let k = -half; k <= half; k++) {
+        const w = 1 - Math.abs(k) / (half + 1);
+        const j = (i + k + n) % n;
+        ax += dx[j] * w;
+        az += dz[j] * w;
+        total += w;
+      }
+      sx[i] = ax / total;
+      sz[i] = az / total;
+      biggest = Math.max(biggest, Math.hypot(sx[i], sz[i]));
+    }
+    for (let i = 0; i < n; i++) {
+      points[i].x += sx[i];
+      points[i].z += sz[i];
+    }
+    if (biggest < 0.05) break;
+  }
+}
+
+/**
  * Narrow the ribbon where the circuit runs beside itself and lower the barrier
  * onto the shared edge. Figure-of-eight bridges are skipped by height, so
  * Suzuka keeps its full width across the overpass.
@@ -455,6 +522,11 @@ export function buildTrack(feature: TrackFeature, metaOverride?: ReturnType<type
       };
     }
   }
+
+  // Open any hairpin the source maps as a self-touching fold, so the road can
+  // keep its full width there. Run after the overpass so a bridge is skipped
+  // by height rather than pulled apart.
+  openPinch(points, width + 5.5, ds);
 
   // Horizontal tangents, signed curvature and corner direction.
   const xzTangent: Vector3[] = [];
