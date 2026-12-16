@@ -4227,7 +4227,7 @@ void main() {
     <tr><td>Shift</td><td>sneak: slow, and you cannot fall off edges</td></tr>
     <tr><td>Ctrl or R</td><td>sprint: a sprinting hit knocks further</td></tr>
     <tr><td>Mouse</td><td>move the mouse to look around; if the browser will not capture it, hold a button and drag on the game instead</td></tr>
-    <tr><td>Left click</td><td>hit (a hit while falling is critical), or hold to break a placed block, a map block or an enemy bed</td></tr>
+    <tr><td>Left click</td><td>hit (a hit while falling is critical), or hold to break a placed block or an enemy bed</td></tr>
     <tr><td>Right click</td><td>place a block, use an item, or open your island shop</td></tr>
     <tr><td>1 to 9, wheel</td><td>choose a hotbar slot</td></tr>
     <tr><td>B</td><td>shop at your island stand. Quick buy 1-6, click any item, ←/→ for the team upgrades, B or × to close</td></tr>
