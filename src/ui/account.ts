@@ -7,6 +7,9 @@ import {
   signOut,
   type DriverAccount,
 } from '../account/account';
+import { listBestLaps, loadDriverRecords } from '../account/records';
+import { CAR_CLASSES } from '../garage/carConfig';
+import { formatTime } from './hud';
 
 type Mode = 'signin' | 'create';
 
@@ -118,7 +121,8 @@ export class AccountUI {
       this.signedIn.innerHTML = `
         <span class="eyebrow">${account.guest ? 'GUEST SESSION' : 'DRIVER PROFILE'}</span>
         <strong>${escapeText(account.name)}</strong>
-        <small>${account.guest ? 'Temporary identity for this browser.' : 'Signed in on this device.'}</small>
+        <small>${account.guest ? 'Temporary identity for this browser.' : 'Signed in on this device.'} Records are saved for this driver on this device.</small>
+        ${this.recordsHtml()}
         <button id="account-signout" class="btn-ghost small" type="button">SIGN OUT</button>
       `;
     } else {
@@ -126,6 +130,32 @@ export class AccountUI {
       this.forms.classList.remove('hidden');
       this.name.value = '';
     }
+  }
+
+  /** Driver records: career totals and the best lap per circuit and car class. */
+  private recordsHtml(): string {
+    const records = loadDriverRecords();
+    const rows = listBestLaps()
+      .map((record) => {
+        const car = CAR_CLASSES[record.carClass]?.label ?? record.carClass;
+        const ghost = record.ghostTime ? ` · GHOST ${formatTime(record.ghostTime)}` : '';
+        return `<li><span class="abl-track"><b>${escapeText(record.trackName)}</b><small>${escapeText(car.toUpperCase())}${ghost}</small></span><span class="abl-time">${formatTime(record.time)}</span></li>`;
+      })
+      .join('');
+    return `
+      <div class="account-records">
+        <div class="account-record-stats">
+          <div><b>${records.wins}</b><span>WINS</span></div>
+          <div><b>${records.podiums}</b><span>PODIUMS</span></div>
+          <div><b>${records.fastestLaps}</b><span>FASTEST LAPS</span></div>
+          <div><b>${records.lapsDriven}</b><span>LAPS DRIVEN</span></div>
+        </div>
+        <div class="account-best-laps">
+          <span class="eyebrow">BEST LAPS · CIRCUIT &amp; CAR</span>
+          ${rows ? `<ul>${rows}</ul>` : '<p class="account-best-empty">No laps yet. Finish a race or set a time-trial lap to open your record book.</p>'}
+        </div>
+      </div>
+    `;
   }
 
   private showMessage(text: string, error: boolean): void {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { GhostSample } from '../account/records';
 import type { CarConfig } from '../garage/carConfig';
 import type { PartyCarFrame } from '../net/party';
 import type { RacingLineMode } from '../physics/settings';
@@ -34,7 +35,9 @@ export class RaceRenderer {
   private ghost: CarVisual | null = null;
   private ghostFrames: GhostFrame[] = [];
   private ghostRecording: GhostFrame[] = [];
-  private ghostClock = 0;
+  /** Separate clocks for recording the current lap and replaying the ghost lap. */
+  private ghostRecordClock = 0;
+  private ghostPlayClock = 0;
   private ghostLapTime = Number.POSITIVE_INFINITY;
   private disposed = false;
   private frameTime = 0;
@@ -351,39 +354,78 @@ export class RaceRenderer {
     this.ghost = ghost;
     this.ghostFrames = [];
     this.ghostRecording = [];
-    this.ghostClock = 0;
+    this.ghostRecordClock = 0;
+    this.ghostPlayClock = 0;
     this.ghostLapTime = Number.POSITIVE_INFINITY;
   }
 
   beginGhostLap(): void {
     this.ghostRecording = [];
+    this.ghostRecordClock = 0;
   }
 
   recordGhost(dt: number, car: RaceCar): void {
     if (!this.ghost) return;
-    this.ghostClock += dt;
-    // Playback samples at 20 Hz, so record at the same cadence.
-    if (this.ghostClock >= 0.05) {
-      this.ghostRecording.push({ pos: car.pos.clone(), heading: car.heading, index: car.index });
-      this.ghostClock = 0;
-      if (this.ghostRecording.length > 12000) this.ghostRecording.shift();
+    this.ghostRecordClock += dt;
+    // Playback samples at 20 Hz, so record at the same cadence. Once the buffer
+    // is full the lap keeps running for the driver, but no more frames are kept;
+    // dropping the oldest frame used to shift the whole lap forward in time.
+    while (this.ghostRecordClock >= 0.05) {
+      this.ghostRecordClock -= 0.05;
+      if (this.ghostRecording.length < 20000) {
+        this.ghostRecording.push({ pos: car.pos.clone(), heading: car.heading, index: car.index });
+      }
     }
   }
 
-  /** Keep the fastest completed lap and start replaying it as the ghost. */
-  completeGhostLap(lapTime = Number.POSITIVE_INFINITY): void {
+  /**
+   * Keep the fastest completed lap and start replaying it as the ghost.
+   * Returns true when this lap replaced the target.
+   */
+  completeGhostLap(lapTime = Number.POSITIVE_INFINITY): boolean {
+    let replaced = false;
     if (this.ghostRecording.length > 2 && lapTime < this.ghostLapTime) {
       this.ghostFrames = this.ghostRecording;
       this.ghostLapTime = lapTime;
+      replaced = true;
     }
     this.ghostRecording = [];
+    this.ghostRecordClock = 0;
     this.startGhostPlayback();
+    return replaced;
+  }
+
+  /** Replay a ghost lap loaded from local storage as the target for this session. */
+  loadGhostLap(samples: GhostSample[], lapTime: number): void {
+    if (!this.ghost || samples.length < 3) return;
+    this.ghostFrames = samples.map(([x, y, z, heading, index]) => ({
+      pos: new THREE.Vector3(x, y, z),
+      heading,
+      index: Math.max(0, Math.min(this.track.samples.length - 1, Math.round(index))),
+    }));
+    this.ghostLapTime = lapTime;
+    // Playback waits for lights out (stepCountdown calls startGhostPlayback),
+    // so the target lap does not run while the player is held on the grid.
+    this.ghost.group.visible = false;
+    this.ghostPlayClock = 0;
+  }
+
+  /** Compact the current ghost lap for storage. */
+  exportGhostLap(): GhostSample[] | null {
+    if (this.ghostFrames.length < 3) return null;
+    return this.ghostFrames.map((frame) => [
+      Math.round(frame.pos.x * 100) / 100,
+      Math.round(frame.pos.y * 100) / 100,
+      Math.round(frame.pos.z * 100) / 100,
+      Math.round(frame.heading * 1000) / 1000,
+      frame.index,
+    ]);
   }
 
   startGhostPlayback(): void {
     if (!this.ghost) return;
     this.ghost.group.visible = this.ghostFrames.length > 2;
-    this.ghostClock = 0;
+    this.ghostPlayClock = 0;
   }
 
   setCarVisible(index: number, visible: boolean): void {
@@ -393,9 +435,9 @@ export class RaceRenderer {
 
   updateGhost(dt: number, speedFactor = 1): void {
     if (!this.ghost || !this.ghost.group.visible) return;
-    this.ghostClock += dt * speedFactor;
+    this.ghostPlayClock += dt * speedFactor;
     const fps = 20;
-    const raw = this.ghostClock * fps;
+    const raw = this.ghostPlayClock * fps;
     const i = Math.floor(raw);
     const t = raw - i;
     const a = this.ghostFrames[Math.min(i, this.ghostFrames.length - 1)];
@@ -418,6 +460,9 @@ export class RaceRenderer {
       this.scene.remove(this.ghost.group);
       this.ghost = null;
       this.ghostFrames = [];
+      this.ghostRecording = [];
+      this.ghostRecordClock = 0;
+      this.ghostPlayClock = 0;
       this.ghostLapTime = Number.POSITIVE_INFINITY;
     }
   }

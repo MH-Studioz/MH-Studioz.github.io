@@ -1,3 +1,4 @@
+import { addLapsDriven, getBestLap, getGhostLap, loadDriverRecords, recordLap, recordRaceFinish } from '../account/records';
 import type { CarConfig } from '../garage/carConfig';
 import { TEAM_PRESETS, teamConfig } from '../garage/carConfig';
 import { AIDriver } from '../ai/aiDriver';
@@ -124,6 +125,8 @@ export class RaceSession {
   private deltaIsBest = false;
   private audioMuted = false;
   private resultsBuilt = false;
+  /** Time-trial target lap for this track and car: the saved record, then the best lap of this session. */
+  private ttBestLap = 0;
   private netTimer = 0;
   private remoteFrames = new Map<string, PartyCarFrame>();
 
@@ -372,7 +375,13 @@ export class RaceSession {
       this.phase = 'countdown';
       this.countdown = 0;
       this.clock = 0;
+      const record = getBestLap(this.opts.track.id, this.opts.playerConfig.carClass);
+      this.ttBestLap = record?.time ?? 0;
       this.renderer.createGhost(this.opts.playerConfig, this.opts.template);
+      // Replay the stored ghost straight away, so the target lap is on track
+      // from the first lap instead of only after a session lap has been set.
+      const savedGhost = getGhostLap(this.opts.track.id, this.opts.playerConfig.carClass);
+      if (savedGhost) this.renderer.loadGhostLap(savedGhost.samples, savedGhost.time);
       this.renderer.beginGhostLap();
     } else {
       // Quick race: player starts from the middle of the grid. A party race has
@@ -581,7 +590,7 @@ export class RaceSession {
     }
     if (steps === 12) this.accumulator = 0;
 
-    if (this.opts.mode === 'timetrial') {
+    if (this.opts.mode === 'timetrial' && this.phase === 'running') {
       this.renderer.updateGhost(dt);
     }
     for (const [id, frame] of this.remoteFrames) this.renderer.updateRemoteCar(id, frame, dt);
@@ -701,6 +710,8 @@ export class RaceSession {
       this.hud.setStartLights(0, 'LIGHTS OUT', true);
       this.renderer.setStartLights(0, true);
       this.hud.showMessage('LIGHTS OUT AND AWAY WE GO', 'flag-green', 1800);
+      // Replay any saved target ghost from this instant, in step with the clock.
+      if (this.opts.mode === 'timetrial') this.renderer.startGhostPlayback();
       this.racers.forEach((racer) => {
         racer.lapStart = 0;
         racer.prevU = racer.car.u;
@@ -945,15 +956,23 @@ export class RaceSession {
         const lapTime = this.clock - racer.lapStart;
         if (lapTime > 8) {
           racer.lastLap = lapTime;
-          if (!racer.bestLap || lapTime < racer.bestLap) {
-            racer.bestLap = lapTime;
-            if (racer.isPlayer) {
+          const sessionBest = !racer.bestLap || lapTime < racer.bestLap;
+          if (sessionBest) racer.bestLap = lapTime;
+          if (racer.isPlayer) {
+            if (this.opts.mode === 'timetrial') {
+              // Time trial compares against the saved best lap, so the very
+              // first lap out already carries a delta to beat.
+              const target = this.ttBestLap;
+              this.deltaIsBest = !target || lapTime < target;
+              this.lastDelta = target ? lapTime - target : lapTime;
+              if (!target || lapTime < target) this.ttBestLap = lapTime;
+            } else if (sessionBest) {
               this.deltaIsBest = true;
               this.lastDelta = lapTime;
+            } else {
+              this.deltaIsBest = false;
+              this.lastDelta = lapTime - racer.bestLap;
             }
-          } else if (racer.isPlayer) {
-            this.deltaIsBest = false;
-            this.lastDelta = lapTime - racer.bestLap;
           }
         }
         racer.laps++;
@@ -966,16 +985,45 @@ export class RaceSession {
 
   private onLapCompleted(racer: Racer, lapTime: number): void {
     if (racer.isPlayer) {
-      if (lapTime > 8) {
+      if (this.opts.mode === 'timetrial') {
+        // Keep the fastest lap as the ghost, save the best lap for this track
+        // and car, and send the target ghost back to the line for the next lap.
+        if (lapTime > 8) {
+          const improved = this.renderer.completeGhostLap(lapTime);
+          const saved = recordLap({
+            trackId: this.opts.track.id,
+            trackName: this.opts.track.name,
+            carClass: this.opts.playerConfig.carClass,
+            time: lapTime,
+            mode: 'timetrial',
+            ghost: improved ? this.renderer.exportGhostLap() : null,
+          });
+          addLapsDriven(1);
+          this.hud.showMessage(
+            saved.best ? `NEW BEST LAP · ${formatTime(lapTime)}` : `LAP ${racer.laps} · ${formatTime(lapTime)}`,
+            'flag-checkered',
+            1900,
+          );
+        }
+        this.renderer.beginGhostLap();
+      } else if (lapTime > 8) {
         const label =
           this.phase !== 'practice' && racer.laps >= this.opts.laps
             ? 'RACE FINISH'
             : `LAP ${racer.laps} COMPLETE`;
-        this.hud.showMessage(`${label} · ${formatTime(lapTime)}`, 'flag-checkered', 1900);
-      }
-      if (this.opts.mode === 'timetrial') {
-        this.renderer.completeGhostLap(lapTime);
-        this.renderer.beginGhostLap();
+        const saved = recordLap({
+          trackId: this.opts.track.id,
+          trackName: this.opts.track.name,
+          carClass: this.opts.playerConfig.carClass,
+          time: lapTime,
+          mode: this.opts.mode === 'weekend' ? 'weekend' : this.opts.mode === 'party' ? 'party' : 'race',
+        });
+        addLapsDriven(1);
+        this.hud.showMessage(
+          `${label} · ${formatTime(lapTime)}${saved.best ? ' · NEW BEST' : ''}`,
+          'flag-checkered',
+          1900,
+        );
       }
       if (this.opts.mode === 'weekend' && this.phase === 'qualifying') {
         if (lapTime > 8 && (!this.qualifyingBest || lapTime < this.qualifyingBest)) this.qualifyingBest = lapTime;
@@ -1041,6 +1089,15 @@ export class RaceSession {
       const dry = dryCompounds(player.compounds);
       if (dry.size < 2) player.penalty += 30;
     }
+    // Driver records are written once per race, after the flag.
+    const sorted = this.sortedRacers();
+    const position = sorted.indexOf(player) + 1;
+    let fastest = 0;
+    for (const racer of this.racers) {
+      if (racer.bestLap > 8 && (!fastest || racer.bestLap < fastest)) fastest = racer.bestLap;
+    }
+    const gotFastest = player.bestLap > 8 && fastest > 0 && player.bestLap <= fastest + 1e-6;
+    recordRaceFinish({ position, fieldSize: this.racers.length, fastestLap: gotFastest });
     this.hud.hide();
     this.buildResults();
   }
@@ -1096,12 +1153,18 @@ export class RaceSession {
       }
     }
     const dry = [...dryCompounds(player.compounds)].map((c) => COMPOUNDS[c].short).join(' · ') || 'NONE';
+    const trackRecord = getBestLap(this.opts.track.id, this.opts.playerConfig.carClass);
+    const newTrackBest = Boolean(
+      trackRecord && player.bestLap > 8 && Math.abs(trackRecord.time - player.bestLap) < 1e-6,
+    );
+    const driverRecords = loadDriverRecords();
     const side = document.getElementById('results-side');
     if (side) {
       side.innerHTML = `
         <div class="result-card">
           <h4>YOUR RACE</h4>
           <div class="result-stat-row"><span>Best lap</span><b>${player.bestLap ? formatTime(player.bestLap) : '—'}</b></div>
+          <div class="result-stat-row"><span>All-time best</span><b>${trackRecord ? `${formatTime(trackRecord.time)}${newTrackBest ? ' · NEW' : ''}` : '—'}</b></div>
           <div class="result-stat-row"><span>Top speed</span><b>${Math.round(player.topSpeed)} KM/H</b></div>
           <div class="result-stat-row"><span>Pit stops</span><b>${player.car.pitCount}</b></div>
           <div class="result-stat-row"><span>Dry compounds</span><b>${dry}</b></div>
@@ -1113,6 +1176,13 @@ export class RaceSession {
           <div class="result-stat-row"><span>Circuit</span><b>${(this.opts.track.length / 1000).toFixed(3)} KM</b></div>
           <div class="result-stat-row"><span>Conditions</span><b>${this.opts.track.night ? 'NIGHT' : 'DRY'}</b></div>
           <div class="result-stat-row"><span>AI pace</span><b>${Math.round(this.opts.difficulty.aiPace)}%</b></div>
+        </div>
+        <div class="result-card">
+          <h4>DRIVER RECORDS</h4>
+          <div class="result-stat-row"><span>Race wins</span><b>${driverRecords.wins}</b></div>
+          <div class="result-stat-row"><span>Podiums</span><b>${driverRecords.podiums}</b></div>
+          <div class="result-stat-row"><span>Fastest laps</span><b>${driverRecords.fastestLaps}</b></div>
+          <div class="result-stat-row"><span>Laps driven</span><b>${driverRecords.lapsDriven}</b></div>
         </div>
         <div class="result-highlight">
           <b>${this.opts.mode === 'weekend' ? 'Race weekend complete.' : 'Race complete.'}</b>
@@ -1145,7 +1215,7 @@ export class RaceSession {
           : this.opts.mode === 'weekend'
             ? `2-COMPOUND RULE · DRY SETS: ${dry} · ${player.car.pitCount} STOP(S)`
             : this.opts.mode === 'timetrial'
-          ? `GHOST CAR · BEST LAP ${player.bestLap ? formatTime(player.bestLap) : '—'} · SPACE BRAKES`
+          ? `GHOST CAR · BEST LAP ${this.ttBestLap ? formatTime(this.ttBestLap) : '—'} · SPACE BRAKES`
           : `DRS: WITHIN 1.0S IN ZONES · TYRES: ${COMPOUNDS[player.car.getCompound()].label.toUpperCase()} · ${Math.round(player.car.tyreLife * 100)}% LIFE`;
 
     const timingEntries = this.timings(leader);

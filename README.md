@@ -41,7 +41,8 @@ A racing simulator built with TypeScript, Vite and Three.js, shipped in the brow
 - **Driver Hub:** four routes — Race, Car, Time Trial and Multiplayer — with a local driver profile or guest identity and a live car showcase on the home screen.
 - **Car studio:** team and driver identity, paint, five livery patterns, race number, visor tint, aero package, wing angles, brake bias, differential, suspension, ride height and starting compound. The default livery is black and blue, and everything persists locally.
 - **Race builder:** choose the car, tune it in the studio, pick a circuit, then set weather, time of day, AI count (0, 5 or 9), AI difficulty, track-limit strictness, race distance (1–50 laps) and race flags before the standing start.
-- **Time Trial:** ideal conditions — dry, daylight, no AI, limits off — with the current car and circuit, plus a persistent best-lap ghost recorded at 20 Hz.
+- **Time Trial:** ideal conditions — dry, daylight, no AI, limits off — with the current car and circuit, a saved best lap and ghost recorded at 20 Hz for each circuit and car class, and a live delta against the stored best.
+- **Driver records:** the driver profile keeps race wins, podiums, fastest laps, laps driven and the best lap per circuit and car class on this device; time-trial ghosts replay on the next visit and the record book opens from the profile.
 - **Multiplayer:** host a private party and share a six-digit code, or join with one. The host launches the race with the party's circuit and car; every guest enters the same session, and lightweight car poses are relayed over PeerJS/WebRTC so party cars appear on track. Every member starts in a grid box of their own, and a guest's car is solid against yours rather than a ghost; authoritative race-state reconciliation is still not part of this build.
 
 **Driving**

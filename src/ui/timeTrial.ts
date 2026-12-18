@@ -1,7 +1,9 @@
 import { CAR_CLASSES, loadCarConfig, type CarConfig } from '../garage/carConfig';
+import { getBestLap, getGhostLap } from '../account/records';
 import { idealTrialSettings, type RaceSelection } from '../app/raceOptions';
 import { createTrackPreviewSvg } from '../tracks/geojsonLoader';
 import type { TrackFeature } from '../tracks/types';
+import { formatTime } from './hud';
 import type { TrackLibrary } from './trackLibrary';
 
 export interface TimeTrialCallbacks {
@@ -72,5 +74,26 @@ export class TimeTrialUI {
     element('tt-track-name').textContent = feature.name;
     element('tt-track-meta').textContent = `${feature.location.toUpperCase()} · ${(feature.length / 1000).toFixed(3)} KM`;
     element('tt-track-note').textContent = `OPTIMAL CONDITIONS · DRY · DAYLIGHT · NO AI · TRACK LIMITS OFF`;
+    this.refreshRecord(feature);
+  }
+
+  /** Show the saved best lap for this circuit and car class, plus ghost status. */
+  private refreshRecord(feature: TrackFeature): void {
+    const id = feature.id;
+    const carClass = this.config.carClass;
+    const record = getBestLap(id, carClass);
+    const ghost = getGhostLap(id, carClass);
+    const carLabel = CAR_CLASSES[carClass].label.toUpperCase();
+    const time = document.getElementById('tt-record-time');
+    const note = document.getElementById('tt-record-note');
+    if (time) time.textContent = record ? formatTime(record.time) : '—';
+    if (!note) return;
+    if (!record) {
+      note.textContent = `${carLabel} · NO LAP YET`;
+    } else if (ghost) {
+      note.textContent = `${carLabel} · GHOST ${formatTime(ghost.time)}`;
+    } else {
+      note.textContent = `${carLabel} · NO GHOST SAVED`;
+    }
   }
 }
