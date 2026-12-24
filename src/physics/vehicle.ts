@@ -268,7 +268,8 @@ export class RaceCar {
   readonly config: CarConfig;
   readonly assists: AssistSettings;
   readonly sim: SimSettings;
-  readonly wetness: number;
+  /** Track water under this car, 0..1. The session updates it as the track dries. */
+  wetness: number;
   /** Experimental planar handling model, selected with `?physics=v3`. */
   readonly planar: boolean;
   /** Excess drive ratio from the planar model, 0..1. */

@@ -1,25 +1,26 @@
 import { addLapsDriven, getBestLap, getGhostLap, loadDriverRecords, recordLap, recordRaceFinish } from '../account/records';
+import { championshipStandings, recordChampionshipRound, type ChampionshipRoundOutcome } from '../account/championship';
 import type { CarConfig } from '../garage/carConfig';
 import { TEAM_PRESETS, teamConfig } from '../garage/carConfig';
 import { AIDriver } from '../ai/aiDriver';
 import { EngineAudio } from '../audio/engineAudio';
 import { carContact } from '../physics/collisionBox';
-import { COMPOUNDS, reMount, type CompoundId } from '../physics/tyres';
+import { COMPOUNDS, type CompoundId } from '../physics/tyres';
 import { RaceCar } from '../physics/vehicle';
 import type { DriverInput } from '../physics/vehicle';
 import { clamp, type DifficultySettings } from '../physics/settings';
 import { AI_AGGRESSION_SCALE, type AiAggression } from '../app/raceOptions';
-import type { PartyCarFrame } from '../net/party';
+import type { PartyCarFrame, PartyRaceMember } from '../net/party';
 import { RaceRenderer } from '../render/raceRenderer';
 import type { TrackData } from '../tracks/types';
-import { progressDelta } from '../tracks/trackMath';
+import { progressDelta, uDistance } from '../tracks/trackMath';
 import { formatTime, HUD, type SessionSnapshot, type TimingEntry } from '../ui/hud';
 import { Minimap } from '../ui/minimap';
 
 const FIXED_STEP = 1 / 120;
 const MAX_FRAME = 0.08;
 
-export type RaceMode = 'quick' | 'timetrial' | 'weekend' | 'party';
+export type RaceMode = 'quick' | 'timetrial' | 'weekend' | 'party' | 'championship';
 
 export interface RaceSessionOptions {
   canvas: HTMLCanvasElement;
@@ -32,6 +33,12 @@ export interface RaceSessionOptions {
   /** Party races: people on the grid, and which grid box is the local player's. */
   partySize?: number;
   partyIndex?: number;
+  /** Party race roster and the shared lights-out time (local epoch ms). */
+  party?: { selfId: string; members: PartyRaceMember[]; startAt?: number };
+  /** Championship: round index (0-based) and season length. */
+  championship?: { round: number; rounds: number };
+  /** Championship: called by the results screen's next-round button. */
+  onNextRound?: () => void;
   aiAggression?: AiAggression;
   aiMistakes?: boolean;
   weather?: 'dry' | 'wet';
@@ -72,6 +79,27 @@ interface Racer {
   prevPitCount: number;
   wasServicing: boolean;
   gridSlot: number;
+  /** Championship driver id: 'player' or `ai:<TAG>`. */
+  driverId: string;
+}
+
+/** Another party member: no local physics, just the state relayed over the network. */
+interface RemoteRacer {
+  id: string;
+  name: string;
+  tag: string;
+  isPlayer: false;
+  gridSlot: number;
+  laps: number;
+  distance: number;
+  lastLap: number;
+  bestLap: number;
+  finished: boolean;
+  finishTime: number;
+  penalty: number;
+  pitCount: number;
+  compound: CompoundId;
+  position: number;
 }
 
 type Phase =
@@ -129,10 +157,33 @@ export class RaceSession {
   private ttBestLap = 0;
   private netTimer = 0;
   private remoteFrames = new Map<string, PartyCarFrame>();
+  private remotes: RemoteRacer[] = [];
+  private partyStartAt = 0;
+  private partyWaitStart = 0;
+  /** Seconds of running in a wet session; the track dries as it climbs. */
+  private wetClock = 0;
+  private condTimer = 0;
+  private remoteSignature = '';
+  /** Race control flags. */
+  private flagsEnabled = false;
+  private yellowTimer = 0;
+  private yellowU = 0;
+  private yellowSector = 1;
+  private greenFlagTimer = 0;
+  private stoppedTimers = new Map<Racer, number>();
+  private playerBlueFlag: Racer | null = null;
+  private jumpFlagged = false;
+  private flagKey = '';
+  private championshipOutcome: ChampionshipRoundOutcome | null = null;
 
   constructor(opts: RaceSessionOptions) {
     this.opts = opts;
-    if (opts.weather === 'wet') opts.playerConfig.livery.compound = 'wet';
+    this.partyStartAt = opts.party?.startAt ?? 0;
+    this.flagsEnabled = opts.flags !== false && opts.mode !== 'timetrial';
+    // Wet sessions fit wets unless the driver already chose intermediates or wets.
+    if (opts.weather === 'wet' && opts.playerConfig.livery.compound !== 'intermediate' && opts.playerConfig.livery.compound !== 'wet') {
+      opts.playerConfig.livery.compound = 'wet';
+    }
     const aiCount = opts.mode === 'timetrial' ? 0 : clamp(Math.round(opts.aiCount ?? 9), 0, 20);
     const aiConfigs = TEAM_PRESETS.slice(0, aiCount).map((team) => teamConfig(team, opts.playerConfig.carClass));
     if (opts.weather === 'wet') {
@@ -169,7 +220,11 @@ export class RaceSession {
     this.bindUi();
     this.bindInput();
     this.prepareMode();
+    if (opts.weather === 'wet') this.renderer.setTrackConditions(this.trackBaseWetness, this.dryLineAmount);
     this.hud.show();
+    // Fill the HUD labels now, so a slow first frame cannot show stale text
+    // (the mode label used to read QUICK RACE until the first frame landed).
+    this.updateHud();
     void this.audio.start();
     // Browsers start an AudioContext suspended until the first real gesture.
     // Without this the race ran silent even though start() had been called.
@@ -189,9 +244,33 @@ export class RaceSession {
     this.renderer.addRemoteCar(id, config, slot);
   }
 
-  /** Store the latest network pose; it is drawn on the next animation frame. */
+  /**
+   * Store the latest network pose and race state for a party member. The pose
+   * is buffered for smooth drawing; the progress fields feed the shared
+   * timing tower, positions and results.
+   */
   updateRemoteCar(id: string, frame: PartyCarFrame): void {
     this.remoteFrames.set(id, frame);
+    this.renderer.receiveRemoteCar(id, frame);
+    const remote = this.remotes.find((r) => r.id === id);
+    if (!remote) return;
+    if (typeof frame.laps === 'number' && Number.isFinite(frame.laps)) remote.laps = Math.max(0, Math.floor(frame.laps));
+    if (typeof frame.distance === 'number' && Number.isFinite(frame.distance)) remote.distance = frame.distance;
+    if (typeof frame.bestLap === 'number' && Number.isFinite(frame.bestLap)) remote.bestLap = Math.max(0, frame.bestLap);
+    if (typeof frame.lastLap === 'number' && Number.isFinite(frame.lastLap)) remote.lastLap = Math.max(0, frame.lastLap);
+    if (typeof frame.finished === 'boolean') remote.finished = frame.finished;
+    if (typeof frame.finishTime === 'number' && Number.isFinite(frame.finishTime)) remote.finishTime = Math.max(0, frame.finishTime);
+    if (typeof frame.penalty === 'number' && Number.isFinite(frame.penalty)) remote.penalty = Math.max(0, frame.penalty);
+    if (typeof frame.pitCount === 'number' && Number.isFinite(frame.pitCount)) remote.pitCount = Math.max(0, Math.floor(frame.pitCount));
+    if (typeof frame.compound === 'string' && frame.compound in COMPOUNDS) remote.compound = frame.compound as CompoundId;
+    this.updateStandings();
+    if (this.phase === 'finished') this.refreshFinishedResults();
+  }
+
+  /** Party race: set the shared lights-out time (local epoch ms). */
+  setPartyStart(localEpochMs: number): void {
+    if (this.opts.mode !== 'party') return;
+    this.partyStartAt = localEpochMs;
   }
 
   removeRemoteCar(id: string): void {
@@ -229,6 +308,7 @@ export class RaceSession {
       prevPitCount: 0,
       wasServicing: false,
       gridSlot: 4,
+      driverId: 'player',
     });
 
     if (opts.mode !== 'timetrial') {
@@ -270,10 +350,35 @@ export class RaceSession {
           prevPitCount: 0,
           wasServicing: false,
           gridSlot: i + 1,
+          driverId: `ai:${team.tag}`,
         });
         const base = opts.track.length / 55;
         const time = base * (1.06 - ((pace - 50) / 60) * 0.14) + (Math.random() - 0.5) * 1.2;
         this.qualifyingTimes.set(this.racers[this.racers.length - 1], time);
+      });
+    }
+
+    if (opts.mode === 'party' && opts.party) {
+      // Every other member joins the classification as a remote entrant.
+      opts.party.members.forEach((member, slot) => {
+        if (member.id === opts.party?.selfId) return;
+        this.remotes.push({
+          id: member.id,
+          name: member.name || 'GUEST',
+          tag: member.car?.livery?.tag ?? 'GST',
+          isPlayer: false,
+          gridSlot: slot,
+          laps: 0,
+          distance: 0,
+          lastLap: 0,
+          bestLap: 0,
+          finished: false,
+          finishTime: 0,
+          penalty: 0,
+          pitCount: 0,
+          compound: (member.car?.livery?.compound ?? 'medium') as CompoundId,
+          position: slot + 1,
+        });
       });
     }
   }
@@ -288,7 +393,7 @@ export class RaceSession {
     if (resume) resume.onclick = () => this.togglePause(false);
     if (restart) restart.onclick = () => this.restart();
     if (quit) quit.onclick = () => this.exit();
-    if (again) again.onclick = () => this.restart();
+    if (again) again.onclick = () => (this.opts.onNextRound ? this.opts.onNextRound() : this.restart());
     if (back) back.onclick = () => this.exit();
   }
 
@@ -356,6 +461,13 @@ export class RaceSession {
     this.deltaIsBest = false;
     this.greenTimer = -1;
     this.resultsBuilt = false;
+    this.jumpFlagged = false;
+    this.yellowTimer = 0;
+    this.greenFlagTimer = 0;
+    this.stoppedTimers.clear();
+    this.playerBlueFlag = null;
+    this.setFlag('none', '');
+    this.championshipOutcome = null;
     if (mode === 'weekend') {
       // Both sessions are set from race setup. The lap cap is one flying lap
       // per qualifying minute, so a longer session is not cut short at three
@@ -388,12 +500,21 @@ export class RaceSession {
       // one box per member in the front row, so the host and the guest never
       // spawn in the same place; the AI field starts behind the party.
       const ai = this.racers.slice(1);
+      const members = this.opts.mode === 'party' ? this.opts.party?.members : undefined;
       const partySize =
-        this.opts.mode === 'party' ? clamp(Math.round(this.opts.partySize ?? 1), 1, 20) : 0;
+        this.opts.mode === 'party' ? clamp(Math.round(members?.length ?? this.opts.partySize ?? 1), 1, 20) : 0;
       if (partySize > 0) {
-        const mySlot = clamp(Math.round(this.opts.partyIndex ?? 0), 0, partySize - 1);
+        this.partyWaitStart = Date.now();
+        const found = members ? members.findIndex((m) => m.id === this.opts.party?.selfId) : -1;
+        const mySlot = clamp(Math.round(found >= 0 ? found : (this.opts.partyIndex ?? 0)), 0, partySize - 1);
         this.lineUpGrid([this.playerRacer], mySlot);
         this.lineUpGrid(ai, partySize);
+        // Remote entrants start in their own grid boxes, matching their cars.
+        for (const remote of this.remotes) {
+          const slot = clamp(remote.gridSlot, 0, partySize - 1);
+          remote.gridSlot = slot;
+          remote.position = slot + 1;
+        }
       } else {
         const order: Racer[] = [...ai.slice(0, 4), this.playerRacer, ...ai.slice(4)];
         this.lineUpGrid(order);
@@ -444,12 +565,14 @@ export class RaceSession {
 
   private stepPractice(dt: number): void {
     this.clock += dt;
+    if (this.opts.weather === 'wet') this.wetClock += dt;
     this.practiceTime -= dt;
     const cars = this.racers.map((r) => r.car);
     this.racers.forEach((racer) => {
       const car = racer.car;
       if (racer.isPlayer) car.setInput(this.playerInput());
       else if (racer.ai) car.setInput(racer.ai.update(dt, cars));
+      this.applyTrackWater(car, racer.ai);
       car.setDirtyAir(this.dirtyAirFor(racer));
       car.drsAllowed = this.drsAllowedFor(racer);
       car.update(dt);
@@ -540,6 +663,16 @@ export class RaceSession {
       r.car.pendingPenalty = 0;
       r.car.pitCount = 0;
     });
+    this.remotes.forEach((r) => {
+      r.laps = 0;
+      r.distance = 0;
+      r.lastLap = 0;
+      r.bestLap = 0;
+      r.finished = false;
+      r.finishTime = 0;
+      r.penalty = 0;
+      r.pitCount = 0;
+    });
     this.audio.start();
     this.renderer.removeGhost();
     this.prepareMode();
@@ -577,7 +710,14 @@ export class RaceSession {
     this.raf = requestAnimationFrame(this.frame);
     const dt = Math.min(MAX_FRAME, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
-    if (this.paused || this.phase === 'finished') {
+    if (this.paused) {
+      this.renderer.render();
+      return;
+    }
+    if (this.phase === 'finished') {
+      // Keep announcing the final state so every party client gets the result.
+      this.sendNet(dt);
+      this.renderer.updateRemoteCars(dt);
       this.renderer.render();
       return;
     }
@@ -593,23 +733,14 @@ export class RaceSession {
     if (this.opts.mode === 'timetrial' && this.phase === 'running') {
       this.renderer.updateGhost(dt);
     }
-    for (const [id, frame] of this.remoteFrames) this.renderer.updateRemoteCar(id, frame, dt);
+    this.renderer.updateRemoteCars(dt);
     this.renderer.update(dt, this.racers.map((r) => r.car), this.playerIndex);
-
-    if (this.opts.onCarFrame) {
-      this.netTimer += dt;
-      if (this.netTimer >= 0.05) {
-        this.netTimer = 0;
-        const car = this.playerRacer.car;
-        this.opts.onCarFrame({
-          index: car.index,
-          u: car.u,
-          lateral: car.lateral,
-          heading: car.heading,
-          speed: car.speedKmh,
-          pos: [car.pos.x, car.pos.y, car.pos.z],
-          compound: car.getCompound(),
-        });
+    this.sendNet(dt);
+    if (this.opts.weather === 'wet') {
+      this.condTimer += dt;
+      if (this.condTimer >= 0.25) {
+        this.condTimer = 0;
+        this.renderer.setTrackConditions(this.trackBaseWetness, this.dryLineAmount);
       }
     }
 
@@ -621,6 +752,35 @@ export class RaceSession {
     }
     this.updateAudio();
   };
+
+  /** Party race: broadcast the local pose, progress and race state at 20 Hz. */
+  private sendNet(dt: number): void {
+    if (!this.opts.onCarFrame) return;
+    this.netTimer += dt;
+    if (this.netTimer < 0.05) return;
+    this.netTimer = 0;
+    const car = this.playerRacer.car;
+    const p = this.playerRacer;
+    this.opts.onCarFrame({
+      index: car.index,
+      u: car.u,
+      lateral: car.lateral,
+      heading: car.heading,
+      speed: car.speedKmh,
+      pos: [car.pos.x, car.pos.y, car.pos.z],
+      compound: car.getCompound(),
+      laps: p.laps,
+      distance: p.distance,
+      lastLap: p.lastLap,
+      bestLap: p.bestLap,
+      finished: p.finished,
+      finishTime: p.finishTime,
+      penalty: p.penalty,
+      pitCount: car.pitCount,
+      steer: car.steerInput,
+      brake: car.brake,
+    });
+  }
 
   private step(dt: number): void {
     if (this.phase === 'finished') return;
@@ -648,10 +808,12 @@ export class RaceSession {
 
     // Running.
     this.clock += dt;
+    if (this.opts.weather === 'wet') this.wetClock += dt;
     if (this.greenTimer > 0) {
       this.greenTimer -= dt;
       if (this.greenTimer <= 0) this.hud.hideStartLights();
     }
+    if (this.flagsEnabled) this.updateRaceControl(dt);
 
     const cars = this.racers.map((r) => r.car);
     this.racers.forEach((racer) => {
@@ -663,6 +825,7 @@ export class RaceSession {
       } else if (racer.ai) {
         car.setInput(racer.ai.update(dt, cars));
       }
+      this.applyTrackWater(car, racer.ai);
       car.setDirtyAir(this.dirtyAirFor(racer));
       car.drsAllowed = this.drsAllowedFor(racer);
       car.update(dt);
@@ -685,23 +848,42 @@ export class RaceSession {
   }
 
   private stepCountdown(dt: number): void {
-    this.countdown += dt;
     const firstLightAt = 0.55;
     const interval = 0.82;
     const allOnAt = firstLightAt + interval * 4;
     const releaseAt = allOnAt + this.lightsOutDelay;
+    if (this.opts.mode === 'party') {
+      // Party race: every client runs the same lamps against the shared start
+      // time, so the whole field launches together.
+      if (!this.partyStartAt) {
+        this.hud.setStartLights(0, 'SYNCING GRID…');
+        // Never leave a guest stranded if the host's go message is lost.
+        if (Date.now() - this.partyWaitStart > 12000) this.partyStartAt = Date.now() + 1500;
+        return;
+      }
+      const remaining = (this.partyStartAt - Date.now()) / 1000;
+      this.countdown = releaseAt - remaining;
+    } else {
+      this.countdown += dt;
+    }
     const lights = clamp(Math.floor((this.countdown - firstLightAt) / interval) + 1, 0, 5);
     if (this.countdown < releaseAt) {
       if (lights > 0) {
-        this.hud.setStartLights(lights, lights >= 5 ? 'HOLD…' : 'LIGHTS ON');
+        this.hud.setStartLights(lights, lights >= 5 ? (this.flagsEnabled ? 'HOLD… DO NOT JUMP THE START' : 'HOLD…') : 'LIGHTS ON');
         this.renderer.setStartLights(lights, false);
       }
     }
     this.racers.forEach((racer) => {
-      racer.car.setInput({ throttle: 0, brake: 0, steer: 0 });
+      if (racer.isPlayer && this.flagsEnabled && this.countdown < releaseAt) {
+        // The throttle is live on the grid, so a jump start can happen (and be punished).
+        racer.car.setInput(this.playerInput());
+      } else {
+        racer.car.setInput({ throttle: 0, brake: 0, steer: 0 });
+      }
       racer.car.update(dt);
       racer.prevU = racer.car.u;
     });
+    if (this.flagsEnabled && this.countdown < releaseAt) this.checkJumpStart();
     this.updateStandings();
     if (this.countdown >= releaseAt) {
       this.phase = 'running';
@@ -719,10 +901,27 @@ export class RaceSession {
     }
   }
 
+  /** Moving before lights out is a jump start: back to the box plus a time penalty. */
+  private checkJumpStart(): void {
+    const p = this.playerRacer;
+    const moved = Math.abs(p.car.vx) > 1.2 || Math.abs(p.car.speed) > 1.2;
+    if (!moved) return;
+    if (!this.jumpFlagged) {
+      this.jumpFlagged = true;
+      p.penalty += 5;
+      this.hud.showMessage('JUMP START · +5s PENALTY', 'flag-red', 2300);
+      this.hud.toast('JUMP START · CAR RETURNED TO THE GRID');
+    }
+    p.car.placeOnGrid(p.gridSlot);
+    p.prevU = p.car.u;
+  }
+
   private stepQualifying(dt: number): void {
     this.clock += dt;
+    if (this.opts.weather === 'wet') this.wetClock += dt;
     this.qualifyingTime -= dt;
     const car = this.playerRacer.car;
+    this.applyTrackWater(car, null);
     car.setInput(this.playerInput());
     car.update(dt);
     this.consumePenalty(this.playerRacer);
@@ -739,7 +938,12 @@ export class RaceSession {
   }
 
   private playerInput(): DriverInput {
-    if (this.phase !== 'running' && this.phase !== 'qualifying' && this.phase !== 'practice') {
+    if (
+      this.phase !== 'running' &&
+      this.phase !== 'qualifying' &&
+      this.phase !== 'practice' &&
+      this.phase !== 'countdown'
+    ) {
       return { throttle: 0, brake: 0, steer: 0 };
     }
     const throttle = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
@@ -822,6 +1026,20 @@ export class RaceSession {
       }
     }
     racer.wasServicing = car.servicing;
+    if (!racer.isPlayer && racer.ai && !racer.finished) {
+      // Visible pit stop: the AI calls in as soon as its tyres are worn or the
+      // compound does not suit the water left on track, then drives the pit
+      // lane itself. The stop is real track time, not a number added later.
+      if (
+        racer.ai.wantsPit &&
+        !racer.ai.pitting &&
+        !car.inPitLane &&
+        !car.servicing &&
+        racer.laps < this.opts.laps
+      ) {
+        racer.ai.requestPit(this.aiPitCompound(car));
+      }
+    }
   }
 
   private resolveCarContacts(): void {
@@ -1036,20 +1254,6 @@ export class RaceSession {
       }
     }
 
-    if (!racer.isPlayer && racer.ai && !racer.finished) {
-      if (racer.ai.wantsPit && racer.laps < this.opts.laps) {
-        const next: CompoundId = racer.car.getCompound() === 'medium' ? 'hard' : 'medium';
-        reMount(racer.car.wheels, next, racer.car.ambient);
-        racer.car.pitCount++;
-        racer.car.stintCompounds.push(next);
-        racer.compounds.push(next);
-        racer.prevPitCount = racer.car.pitCount;
-        racer.pitLoss += 21.5; // invisible pit-lane time for AI
-        racer.car.damage.wingFL = 1;
-        racer.car.damage.wingFR = 1;
-      }
-    }
-
     const total = this.opts.mode === 'weekend' ? this.opts.laps : this.opts.mode === 'timetrial' ? 0 : this.opts.laps;
     if (this.phase === 'running' && total > 0 && racer.laps >= total && !racer.finished) {
       racer.finished = true;
@@ -1061,20 +1265,194 @@ export class RaceSession {
   }
 
   private updateStandings(): void {
-    const sorted = this.sortedRacers();
+    const sorted = this.sortedEntries();
     sorted.forEach((r, i) => {
       r.position = i + 1;
     });
   }
 
-  private sortedRacers(): Racer[] {
-    return [...this.racers].sort((a, b) => {
+  /** Every car in the classification: local physics entries and party remotes. */
+  private sortedEntries(): Array<Racer | RemoteRacer> {
+    const all: Array<Racer | RemoteRacer> = [...this.racers, ...this.remotes];
+    return all.sort((a, b) => {
       if (a.finished && b.finished) return a.finishTime + a.penalty - (b.finishTime + b.penalty);
       if (a.finished) return -1;
       if (b.finished) return 1;
       if (this.phase === 'countdown') return a.gridSlot - b.gridSlot;
       return b.distance - a.distance || a.gridSlot - b.gridSlot;
     });
+  }
+
+  private get fieldSize(): number {
+    return this.racers.length + this.remotes.length;
+  }
+
+  private entryColor(entry: Racer | RemoteRacer): string {
+    return 'car' in entry ? entry.car.getCompoundColor() : COMPOUNDS[entry.compound].color;
+  }
+
+  private entryLife(entry: Racer | RemoteRacer): number {
+    return 'car' in entry ? entry.car.tyreLife : 1;
+  }
+
+  private entryPitCount(entry: Racer | RemoteRacer): number {
+    return 'car' in entry ? entry.car.pitCount : entry.pitCount;
+  }
+
+  /** Standing water on the track, 0..1. Rain sessions dry towards 30%. */
+  private get trackBaseWetness(): number {
+    if (this.opts.weather !== 'wet') return 0;
+    return Math.max(0.3, 1 - (this.wetClock / 900) * 0.7);
+  }
+
+  /** How much of the racing line has dried, 0..1 (about four minutes to full). */
+  private get dryLineAmount(): number {
+    if (this.opts.weather !== 'wet') return 0;
+    return clamp(this.wetClock / 240, 0, 1);
+  }
+
+  /** Water at a point on the circuit: the racing line dries first. */
+  private wetnessAt(index: number, lateral: number): number {
+    const base = this.trackBaseWetness;
+    if (base <= 0) return 0;
+    const offsets = this.opts.track.racingLine.offsets;
+    const n = offsets.length;
+    const lineOffset = (offsets[((index % n) + n) % n] ?? 0) * 0.85;
+    const d = lateral - lineOffset;
+    const lineWeight = Math.exp(-(d * d) / (1.6 * 1.6));
+    return clamp(base * (1 - this.dryLineAmount * 0.6 * lineWeight), 0, 1);
+  }
+
+  /** Give a car the water level under it and tell its AI controller to re-plan. */
+  private applyTrackWater(car: RaceCar, ai: AIDriver | null): void {
+    if (this.opts.weather !== 'wet') {
+      car.wetness = 0;
+      return;
+    }
+    const water = this.wetnessAt(car.index, car.lateral);
+    car.wetness = water;
+    if (ai) ai.updateTrackWetness(water);
+  }
+
+  /** Which tyre the AI's next stop should put on, given wear and track water. */
+  private aiPitCompound(car: RaceCar): CompoundId {
+    const w = car.wetness;
+    const current = car.getCompound();
+    if (this.opts.weather === 'wet' || w > 0.05) {
+      // Match the water under the car to the tyre window: slicks below 0.2,
+      // intermediates from 0.2 to 0.85, full wets above that.
+      if (w < 0.2) return 'medium';
+      if (w < 0.85) return 'intermediate';
+      return 'wet';
+    }
+    if (current === 'intermediate' || current === 'wet') return 'medium';
+    return current === 'medium' ? 'hard' : 'medium';
+  }
+
+  /**
+   * Race control: yellow flag when a car is stopped on the racing surface (AI
+   * slows through that sector), blue flag when a lapped car has a faster car a
+   * lap ahead closing from behind (AI lifts to let it through).
+   */
+  private updateRaceControl(dt: number): void {
+    const track = this.opts.track;
+    let yellowEnded = false;
+    if (this.yellowTimer > 0) {
+      this.yellowTimer -= dt;
+      if (this.yellowTimer <= 0) {
+        this.yellowTimer = 0;
+        yellowEnded = true;
+      }
+    } else if (this.greenFlagTimer > 0) {
+      this.greenFlagTimer -= dt;
+    }
+    for (const racer of this.racers) {
+      const car = racer.car;
+      const parked =
+        !racer.finished &&
+        !car.offTrack &&
+        !car.inPitLane &&
+        !car.servicing &&
+        this.clock > 4 &&
+        Math.abs(car.vx) < 1.5;
+      const t = parked ? (this.stoppedTimers.get(racer) ?? 0) + dt : 0;
+      this.stoppedTimers.set(racer, t);
+      if (t > 2.4 && this.yellowTimer <= 0) {
+        this.stoppedTimers.set(racer, 0);
+        if (racer.finished) continue;
+        const anyNear = this.racers.some((other) => other !== racer && uDistance(other.car.u, car.u) < 0.25);
+        if (!anyNear) continue;
+        this.yellowTimer = 9;
+        this.yellowU = car.u;
+        this.yellowSector = car.sample.sector;
+        this.hud.showMessage(`YELLOW FLAG · SECTOR ${car.sample.sector}`, 'flag-yellow', 2600);
+        this.hud.toast('YELLOW FLAG · SLOW DOWN IN THE SECTOR');
+      }
+    }
+    if (yellowEnded && this.yellowTimer <= 0) {
+      // Only call the track clear if no other parked car re-triggered yellow.
+      this.greenFlagTimer = 2.5;
+      this.hud.showMessage('GREEN FLAG · TRACK CLEAR', 'flag-green', 1800);
+    }
+    this.playerBlueFlag = null;
+    for (const racer of this.racers) {
+      let lapper: Racer | null = null;
+      if (!racer.finished) {
+        for (const other of this.racers) {
+          if (other === racer || other.finished) continue;
+          if (other.laps - racer.laps < 1) continue;
+          const behind = ((racer.car.u - other.car.u + 1) % 1) * track.length;
+          if (behind < 1 || behind > 110) continue;
+          if (Math.abs(other.car.vx) < Math.abs(racer.car.vx) + 2) continue;
+          if (lapper) {
+            const best = ((racer.car.u - lapper.car.u + 1) % 1) * track.length;
+            if (behind >= best) continue;
+          }
+          lapper = other;
+        }
+      }
+      if (racer.isPlayer) this.playerBlueFlag = lapper;
+      if (racer.ai) {
+        racer.ai.blueFlag = lapper !== null;
+        racer.ai.caution = this.yellowTimer > 0 && uDistance(racer.car.u, this.yellowU) < 0.035;
+      }
+    }
+    let kind: 'none' | 'yellow' | 'blue' | 'green' = 'none';
+    let text = '';
+    if (this.yellowTimer > 0) {
+      kind = 'yellow';
+      text = `YELLOW FLAG · SECTOR ${this.yellowSector}`;
+    } else if (this.playerBlueFlag) {
+      kind = 'blue';
+      text = `BLUE FLAG · LET ${this.playerBlueFlag.tag} THROUGH`;
+    } else if (this.greenFlagTimer > 0) {
+      kind = 'green';
+      text = 'GREEN FLAG · TRACK CLEAR';
+    }
+    this.setFlag(kind, text);
+  }
+
+  private setFlag(kind: 'none' | 'yellow' | 'blue' | 'green', text: string): void {
+    const key = kind === 'none' ? 'none' : `${kind}:${text}`;
+    if (key === this.flagKey) return;
+    this.flagKey = key;
+    this.hud.setFlag(kind, text);
+    if (kind === 'blue') this.hud.showMessage(text, 'flag-blue', 1900);
+  }
+
+  /** Party race: rebuild the classification as other members cross the line. */
+  private refreshFinishedResults(): void {
+    if (this.phase !== 'finished') return;
+    const signature = this.remotes
+      .map(
+        (r) =>
+          `${r.id}:${r.laps}:${r.finished ? 1 : 0}:${r.finishTime.toFixed(3)}:${r.penalty}:${r.distance.toFixed(3)}:${r.bestLap.toFixed(3)}:${r.pitCount}`,
+      )
+      .join('|');
+    if (signature === this.remoteSignature) return;
+    this.remoteSignature = signature;
+    this.resultsBuilt = false;
+    this.buildResults();
   }
 
   private finishRace(): void {
@@ -1090,14 +1468,23 @@ export class RaceSession {
       if (dry.size < 2) player.penalty += 30;
     }
     // Driver records are written once per race, after the flag.
-    const sorted = this.sortedRacers();
+    const sorted = this.sortedEntries();
     const position = sorted.indexOf(player) + 1;
     let fastest = 0;
-    for (const racer of this.racers) {
-      if (racer.bestLap > 8 && (!fastest || racer.bestLap < fastest)) fastest = racer.bestLap;
+    for (const entry of sorted) {
+      if (entry.bestLap > 8 && (!fastest || entry.bestLap < fastest)) fastest = entry.bestLap;
     }
     const gotFastest = player.bestLap > 8 && fastest > 0 && player.bestLap <= fastest + 1e-6;
-    recordRaceFinish({ position, fieldSize: this.racers.length, fastestLap: gotFastest });
+    recordRaceFinish({ position, fieldSize: this.fieldSize, fastestLap: gotFastest });
+    if (this.opts.mode === 'championship' && this.opts.championship) {
+      // Award points from the finishing order and save the season.
+      this.championshipOutcome = recordChampionshipRound({
+        round: this.opts.championship.round,
+        classification: sorted
+          .filter((entry): entry is Racer => 'car' in entry)
+          .map((entry) => ({ driverId: entry.driverId, position: sorted.indexOf(entry) + 1 })),
+      });
+    }
     this.hud.hide();
     this.buildResults();
   }
@@ -1105,17 +1492,26 @@ export class RaceSession {
   private buildResults(): void {
     if (this.resultsBuilt) return;
     this.resultsBuilt = true;
-    const sorted = this.sortedRacers();
+    const sorted = this.sortedEntries();
     const player = this.playerRacer;
     const position = sorted.indexOf(player) + 1;
     const winner = sorted[0];
     const screen = document.getElementById('screen-results');
-    fillText('results-eyebrow', this.opts.mode === 'weekend' ? 'RACE CLASSIFICATION' : 'RACE RESULT');
-    fillText('results-title', this.opts.mode === 'weekend' ? 'FEATURE RACE' : 'RACE RESULT');
+    const championship = this.opts.mode === 'championship' && Boolean(this.opts.championship);
+    const outcome = this.championshipOutcome;
+    fillText('results-eyebrow', championship ? 'CHAMPIONSHIP ROUND' : this.opts.mode === 'weekend' ? 'RACE CLASSIFICATION' : 'RACE RESULT');
+    fillText(
+      'results-title',
+      championship
+        ? `ROUND ${(this.opts.championship?.round ?? 0) + 1} OF ${this.opts.championship?.rounds ?? 0}`
+        : this.opts.mode === 'weekend'
+          ? 'FEATURE RACE'
+          : 'RACE RESULT',
+    );
     fillText('results-sub', `${this.opts.track.name.toUpperCase()} · ${this.opts.laps} LAPS`);
     fillText('results-stat-label', player.finished ? 'YOUR RACE TIME' : 'CLASSIFIED');
     fillText('results-stat-value', player.finished ? formatTime(player.finishTime + player.penalty) : `P${position}`);
-    fillText('results-stat-note', `P${position} OF ${this.racers.length} · ${COMPOUNDS[player.car.getCompound()].label.toUpperCase()}`);
+    fillText('results-stat-note', `P${position} OF ${this.fieldSize} · ${COMPOUNDS[player.car.getCompound()].label.toUpperCase()}`);
 
     const table = document.getElementById('results-table');
     if (table) {
@@ -1130,13 +1526,13 @@ export class RaceSession {
           timeText = gapLaps >= 1 ? `+${Math.floor(gapLaps)} LAP` : `+${(gapLaps * (racer.bestLap || 92)).toFixed(1)}s`;
         }
         if (racer.penalty > 0) timeText += ` · +${Math.round(racer.penalty)}s`;
-        const compound = COMPOUNDS[racer.car.getCompound()];
+        const compound = COMPOUNDS['car' in racer ? racer.car.getCompound() : racer.compound];
         html += `<tr class="${racer.isPlayer ? 'player' : ''}">
           <td>${i + 1}</td>
           <td><span class="rt-name">${escapeHtml(racer.tag)}</span> ${escapeHtml(racer.name)}</td>
           <td class="rt-gap">${timeText}</td>
           <td class="rt-gap">${racer.bestLap ? formatTime(racer.bestLap) : '—'}</td>
-          <td>${racer.car.pitCount}</td>
+          <td>${this.entryPitCount(racer)}</td>
           <td><span class="rt-dot" style="color:${compound.color}"></span>${compound.short}</td>
         </tr>`;
       });
@@ -1146,7 +1542,7 @@ export class RaceSession {
 
     let fastest = 0;
     let fastestTag = '';
-    for (const racer of this.racers) {
+    for (const racer of sorted) {
       if (racer.bestLap && (!fastest || racer.bestLap < fastest)) {
         fastest = racer.bestLap;
         fastestTag = racer.tag;
@@ -1158,9 +1554,30 @@ export class RaceSession {
       trackRecord && player.bestLap > 8 && Math.abs(trackRecord.time - player.bestLap) < 1e-6,
     );
     const driverRecords = loadDriverRecords();
+    let championshipCard = '';
+    if (championship && this.opts.championship && outcome) {
+      const standings = championshipStandings(outcome.season);
+      const rows = standings
+        .map(
+          (d) =>
+            `<div class="result-stat-row champ-row${d.isPlayer ? ' player' : ''}"><span>${d.position}. ${escapeHtml(d.tag)} · ${escapeHtml(d.name)}</span><b>${d.points} PTS</b></div>`,
+        )
+        .join('');
+      const next = outcome.seasonComplete
+        ? 'SEASON COMPLETE'
+        : `NEXT ROUND: ${escapeHtml((outcome.season.rounds[outcome.season.nextRound]?.trackName ?? '').toUpperCase())}`;
+      championshipCard = `
+        <div class="result-card">
+          <h4>CHAMPIONSHIP · ROUND ${outcome.round + 1} / ${outcome.season.rounds.length}</h4>
+          <div class="result-stat-row"><span>Your points</span><b>+${outcome.playerPoints}</b></div>
+          <div class="result-stat-row"><span>Championship lead</span><b>${escapeHtml(outcome.leader.tag)} · ${outcome.leader.points} PTS</b></div>
+          <div class="champ-standings">${rows}</div>
+          <div class="champ-next">${next}</div>
+        </div>`;
+    }
     const side = document.getElementById('results-side');
     if (side) {
-      side.innerHTML = `
+      side.innerHTML = `${championshipCard}
         <div class="result-card">
           <h4>YOUR RACE</h4>
           <div class="result-stat-row"><span>Best lap</span><b>${player.bestLap ? formatTime(player.bestLap) : '—'}</b></div>
@@ -1174,7 +1591,7 @@ export class RaceSession {
           <h4>SESSION</h4>
           <div class="result-stat-row"><span>Fastest lap</span><b>${fastest ? `${formatTime(fastest)} · ${fastestTag}` : '—'}</b></div>
           <div class="result-stat-row"><span>Circuit</span><b>${(this.opts.track.length / 1000).toFixed(3)} KM</b></div>
-          <div class="result-stat-row"><span>Conditions</span><b>${this.opts.track.night ? 'NIGHT' : 'DRY'}</b></div>
+          <div class="result-stat-row"><span>Conditions</span><b>${this.opts.weather === 'wet' ? `WET · ${Math.round(this.trackBaseWetness * 100)}% TRACK WATER` : this.opts.track.night ? 'NIGHT' : 'DRY'}</b></div>
           <div class="result-stat-row"><span>AI pace</span><b>${Math.round(this.opts.difficulty.aiPace)}%</b></div>
         </div>
         <div class="result-card">
@@ -1185,11 +1602,18 @@ export class RaceSession {
           <div class="result-stat-row"><span>Laps driven</span><b>${driverRecords.lapsDriven}</b></div>
         </div>
         <div class="result-highlight">
-          <b>${this.opts.mode === 'weekend' ? 'Race weekend complete.' : 'Race complete.'}</b>
+          <b>${championship ? (outcome?.seasonComplete ? 'Season complete.' : 'Championship round complete.') : this.opts.mode === 'weekend' ? 'Race weekend complete.' : 'Race complete.'}</b>
+          ${outcome?.seasonComplete ? ` Champion: ${escapeHtml(outcome.leader.tag)} · ${escapeHtml(outcome.leader.name)} with ${outcome.leader.points} points.` : ''}
           ${this.opts.mode === 'weekend' ? ' The mandatory two-compound rule applies to the Feature Race distance.' : ''}
           ${player.penalty > 0 ? ` Stewards added ${Math.round(player.penalty)}s to your time.` : ' Clean race — no time penalties.'}
         </div>
       `;
+    }
+    const againButton = document.getElementById('btn-race-again');
+    const againLabel = againButton?.querySelector('span');
+    if (againLabel) {
+      if (championship) againLabel.textContent = outcome?.seasonComplete ? 'START NEW SEASON' : 'NEXT ROUND';
+      else if (this.opts.mode !== 'timetrial') againLabel.textContent = 'RACE AGAIN';
     }
     screen?.classList.add('active');
   }
@@ -1205,7 +1629,7 @@ export class RaceSession {
         : this.opts.mode === 'weekend' && this.phase === 'qualifying'
           ? this.qualifyingLapsLimit
           : this.opts.laps;
-    const leader = this.sortedRacers()[0];
+    const leader = this.sortedEntries()[0];
     const dry = [...dryCompounds(player.compounds)].map((c) => COMPOUNDS[c].short).join(', ') || 'NONE';
     const notes =
       this.phase === 'practice'
@@ -1231,12 +1655,14 @@ export class RaceSession {
               ? 'TIME TRIAL'
               : this.opts.mode === 'party'
                 ? 'PARTY RACE'
-                : 'QUICK RACE',
+                : this.opts.mode === 'championship'
+                  ? `CHAMPIONSHIP · R${(this.opts.championship?.round ?? 0) + 1}`
+                  : 'QUICK RACE',
       trackName: this.opts.track.name.toUpperCase(),
       lap: this.phase === 'qualifying' ? Math.min(this.qualifyingLapsLimit, player.laps + 1) : player.laps + 1,
       totalLaps: total,
       position: player.position,
-      fieldSize: this.racers.length,
+      fieldSize: this.fieldSize,
       time:
         this.phase === 'qualifying'
           ? formatTime(Math.max(0, this.qualifyingTime))
@@ -1245,7 +1671,12 @@ export class RaceSession {
             : formatTime(lapTime),
       delta: this.deltaString(),
       deltaSlow: !this.deltaIsBest && this.lastDelta > 0,
-      weather: this.opts.weather === 'wet' ? 'WET · 18°C' : this.opts.track.night ? 'NIGHT · 19°C' : 'DRY · 27°C',
+      weather:
+        this.opts.weather === 'wet'
+          ? `RAIN · WATER ${Math.round(this.trackBaseWetness * 100)}% · DRY LINE ${Math.round(this.dryLineAmount * 100)}%`
+          : this.opts.track.night
+            ? 'NIGHT · 19°C'
+            : 'DRY · 27°C',
       notes: `${notes}${this.opts.flags === false ? ' · FLAGS OFF' : ''}`,
       penalty: player.penalty > 0 ? `STEWARDS +${Math.round(player.penalty)}s` : '',
       status: this.phase,
@@ -1253,7 +1684,7 @@ export class RaceSession {
     this.hud.update(telemetry, session, timingEntries);
   }
 
-  private timings(leader: Racer): TimingEntry[] {
+  private timings(leader: Racer | RemoteRacer): TimingEntry[] {
     if (this.phase === 'qualifying') {
       const p = this.playerRacer;
       return [
@@ -1268,7 +1699,7 @@ export class RaceSession {
         },
       ];
     }
-    return this.sortedRacers().map((racer) => {
+    return this.sortedEntries().map((racer) => {
       let gap = 'LEADER';
       if (racer !== leader) {
         if (racer.finished && leader.finished) {
@@ -1283,9 +1714,9 @@ export class RaceSession {
         name: racer.name,
         tag: racer.tag,
         gap,
-        compoundColor: racer.car.getCompoundColor(),
+        compoundColor: this.entryColor(racer),
         isPlayer: racer.isPlayer,
-        life: racer.car.tyreLife,
+        life: this.entryLife(racer),
       };
     });
   }

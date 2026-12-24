@@ -28,8 +28,12 @@ export class RaceRenderer {
   readonly track: TrackData;
   readonly visuals: CarVisual[] = [];
   private readonly remoteVisuals = new Map<string, CarVisual>();
+  private readonly remoteBuffers = new Map<string, Array<{ frame: PartyCarFrame; time: number }>>();
   readonly trackGroup: THREE.Group;
-  private rain: THREE.Object3D | null = null;
+  private rain: THREE.LineSegments | null = null;
+  private wetWeather = false;
+  private asphalt: THREE.MeshStandardMaterial | null = null;
+  private dryLine: THREE.Mesh | null = null;
   private racingLine: THREE.Object3D | null = null;
   private racingLineMode: RacingLineMode = 'corners';
   private ghost: CarVisual | null = null;
@@ -96,14 +100,21 @@ export class RaceRenderer {
     envTex.dispose();
     pmrem.dispose();
 
+    this.wetWeather = weather === 'wet';
     const environment = buildEnvironment(track, weather === 'wet');
-    this.rain = (environment.userData as { rain?: THREE.Object3D }).rain ?? null;
+    this.rain = (environment.userData as { rain?: THREE.LineSegments }).rain ?? null;
     const fog = (environment.userData as { fog?: THREE.Fog }).fog;
     if (fog) this.scene.fog = fog;
     this.scene.background = new THREE.Color(track.night ? '#04060c' : '#a9c6da');
     this.scene.add(environment);
 
     this.trackGroup = buildTrackGroup(track, weather === 'wet');
+    const trackData = this.trackGroup.userData as {
+      asphalt?: THREE.MeshStandardMaterial;
+      dryLine?: THREE.Mesh;
+    };
+    this.asphalt = trackData.asphalt ?? null;
+    this.dryLine = trackData.dryLine ?? null;
     this.scene.add(this.trackGroup);
 
     this.rig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
@@ -134,6 +145,34 @@ export class RaceRenderer {
   setRacingLine(mode: RacingLineMode): void {
     this.racingLineMode = mode;
     this.refreshRacingLine();
+  }
+
+  /**
+   * Rain conditions over the session: `wetness` is the standing water on the
+   * track and `dryLine` how much the racing line has dried. The asphalt gets
+   * lighter and rougher, the dry ribbon fades in and the rain eases off.
+   */
+  setTrackConditions(wetness: number, dryLine: number): void {
+    if (!this.wetWeather) return;
+    const wet = Math.max(0, Math.min(1, wetness));
+    const dry = Math.max(0, Math.min(1, dryLine));
+    if (this.asphalt) {
+      const dryColor = new THREE.Color(this.track.night ? '#8d9096' : '#ffffff');
+      const wetColor = new THREE.Color('#8b9198');
+      this.asphalt.color.copy(dryColor).lerp(wetColor, wet);
+      this.asphalt.roughness = 0.93 + (0.58 - 0.93) * wet;
+      this.asphalt.needsUpdate = true;
+    }
+    if (this.dryLine) {
+      const material = this.dryLine.material as THREE.MeshStandardMaterial;
+      material.opacity = dry * (0.35 + wet * 0.25);
+      this.dryLine.visible = dry > 0.02;
+    }
+    if (this.rain) {
+      const material = this.rain.material as THREE.LineBasicMaterial;
+      material.opacity = 0.42 * (0.12 + 0.88 * wet);
+      this.rain.visible = wet > 0.1;
+    }
   }
 
   /** Drive the five physical lamps under the start gantry from the race clock. */
@@ -224,6 +263,7 @@ export class RaceRenderer {
   /** A lightweight visual for another party member. Its pose comes from the network. */
   addRemoteCar(id: string, config: CarConfig, slot = -1): void {
     if (this.remoteVisuals.has(id)) return;
+    this.remoteBuffers.delete(id);
     const visual = new CarVisual(config, null, true);
     visual.group.userData.remoteId = id;
     visual.group.traverse((o) => {
@@ -263,17 +303,86 @@ export class RaceRenderer {
     return best;
   }
 
-  updateRemoteCar(id: string, frame: PartyCarFrame, dt: number): void {
-    const visual = this.remoteVisuals.get(id);
-    if (!visual) return;
-    const sample = this.track.samples[Math.max(0, Math.min(this.track.samples.length - 1, frame.index))];
-    visual.group.position.set(frame.pos[0], frame.pos[1], frame.pos[2]);
+  /**
+   * Remote cars arrive at 10 Hz, so drawing each pose as it lands made them
+   * jump 5-10 m at a time. Keep a short buffer and draw the pose from about a
+   * tenth of a second ago, blended between the two frames around that time.
+   */
+  /** Store a network pose for a remote car. Drawing happens in updateRemoteCars. */
+  receiveRemoteCar(id: string, frame: PartyCarFrame): void {
+    if (!this.remoteVisuals.has(id)) return;
+    const now = performance.now() / 1000;
+    let buffer = this.remoteBuffers.get(id);
+    if (!buffer) {
+      buffer = [];
+      this.remoteBuffers.set(id, buffer);
+    }
+    const last = buffer[buffer.length - 1];
+    // A teleport or a fresh stream starts a new buffer instead of streaking
+    // the car across the circuit.
+    const jump = last ? Math.hypot(frame.pos[0] - last.frame.pos[0], frame.pos[2] - last.frame.pos[2]) : 0;
+    if (!last || jump > 35) {
+      buffer.length = 0;
+    }
+    buffer.push({ frame, time: now });
+    while (buffer.length > 2 && now - buffer[0].time > 1.2) buffer.shift();
+  }
+
+  /** Draw every remote car at its delayed, interpolated pose. */
+  updateRemoteCars(dt: number): void {
+    const now = performance.now() / 1000;
+    for (const [id, visual] of this.remoteVisuals) this.drawRemote(id, visual, now, dt);
+  }
+
+  /** Draw a remote car at the delayed, interpolated pose from its buffer. */
+  private drawRemote(id: string, visual: CarVisual, now: number, dt: number): void {
+    const buffer = this.remoteBuffers.get(id);
+    if (!buffer || buffer.length === 0) return;
+    const delay = 0.12;
+    const target = now - delay;
+    let a = buffer[0];
+    let b = buffer[0];
+    if (target >= buffer[buffer.length - 1].time) {
+      a = buffer.length > 1 ? buffer[buffer.length - 2] : buffer[0];
+      b = buffer[buffer.length - 1];
+    } else if (target <= buffer[0].time) {
+      a = buffer[0];
+      b = buffer[0];
+    } else {
+      for (let i = 0; i < buffer.length - 1; i++) {
+        if (buffer[i].time <= target && buffer[i + 1].time >= target) {
+          a = buffer[i];
+          b = buffer[i + 1];
+          break;
+        }
+      }
+    }
+    const span = b.time - a.time;
+    let t = span > 1e-4 ? (target - a.time) / span : 1;
+    // Extrapolate at most two frame intervals past the newest pose so a short
+    // packet gap glides instead of freezing, then stop.
+    t = Math.max(0, Math.min(2, t));
+    const fa = a.frame;
+    const fb = b.frame;
+    const x = fa.pos[0] + (fb.pos[0] - fa.pos[0]) * t;
+    const y = fa.pos[1] + (fb.pos[1] - fa.pos[1]) * t;
+    const z = fa.pos[2] + (fb.pos[2] - fa.pos[2]) * t;
+    let dh = fb.heading - fa.heading;
+    while (dh > Math.PI) dh -= Math.PI * 2;
+    while (dh < -Math.PI) dh += Math.PI * 2;
+    const heading = fa.heading + dh * t;
+    const speed = fa.speed + (fb.speed - fa.speed) * t;
+    const steer = (fa.steer ?? 0) + ((fb.steer ?? 0) - (fa.steer ?? 0)) * t;
+    const brake = (fa.brake ?? 0) + ((fb.brake ?? 0) - (fa.brake ?? 0)) * t;
+    const index = Math.round(fa.index + (fb.index - fa.index) * Math.min(1, Math.max(0, t)));
+    const sample = this.track.samples[Math.max(0, Math.min(this.track.samples.length - 1, index))];
+    visual.group.position.set(x, y, z);
     const basis = new THREE.Matrix4().makeBasis(sample.right, sample.up, sample.tangent);
     const qTrack = new THREE.Quaternion().setFromRotationMatrix(basis);
     const trackHeading = Math.atan2(sample.tangent.x, sample.tangent.z);
-    const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), frame.heading - trackHeading);
+    const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading - trackHeading);
     visual.group.quaternion.copy(qTrack).multiply(yaw);
-    visual.update(dt, { speed: frame.speed, steer: 0, drs: false, brake: 0 });
+    visual.update(dt, { speed, steer: steer * 0.4, drs: false, brake });
   }
 
   removeRemoteCar(id: string): void {
@@ -281,6 +390,7 @@ export class RaceRenderer {
     if (!visual) return;
     this.scene.remove(visual.group);
     this.remoteVisuals.delete(id);
+    this.remoteBuffers.delete(id);
   }
 
   /**

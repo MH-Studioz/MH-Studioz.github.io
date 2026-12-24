@@ -20,6 +20,7 @@ import { RaceSession } from './game/raceSession';
 import { currentAccount, type DriverAccount } from './account/account';
 import { difficultyForRace, type RaceSelection } from './app/raceOptions';
 import type { PartyRaceConfig } from './net/party';
+import { createChampionshipSeason, loadChampionshipSeason } from './account/championship';
 
 declare global {
   interface Window {
@@ -122,6 +123,10 @@ async function bootApp(): Promise<void> {
   let partyRaceActive = false;
   /** Party grid: member count and the local member's index, consumed by RaceSession. */
   let partyGrid: { size: number; index: number } | null = null;
+  /** Party roster for the current race and the shared lights-out time. */
+  let partyMembers: PartyRaceConfig['members'] = [];
+  let partySelfId = '';
+  let pendingPartyStart = 0;
 
   if (import.meta.env.DEV) {
     window.__apex = {
@@ -276,12 +281,21 @@ async function bootApp(): Promise<void> {
     onBack: () => setScreen('home'),
     requestAccount: (after) => accountUI.open(after),
     onRaceStart: (race) => void startPartyRace(race),
+    onRaceGo: (at) => {
+      // The host announced lights out: use it if the race is live, otherwise
+      // hold it until the session finishes building.
+      pendingPartyStart = at;
+      if (session && partyRaceActive) session.setPartyStart(at);
+    },
     onFrame: (from, frame) => session?.updateRemoteCar(from, frame),
   });
 
   const endRace = (): void => {
     const returnToParty = partyRaceActive;
     partyRaceActive = false;
+    partyMembers = [];
+    partySelfId = '';
+    pendingPartyStart = 0;
     session?.dispose();
     session = null;
     if (returnToParty && multiplayer.isInParty()) {
@@ -294,6 +308,9 @@ async function bootApp(): Promise<void> {
     setScreen('home');
   };
 
+  /** Championship: the results screen's next-round button rebuilds the next circuit. */
+  let advanceChampionship: (selection: RaceSelection) => Promise<void> = async () => {};
+
   const startRace = async (
     selection: RaceSelection,
     playerOverride?: CarConfig,
@@ -301,6 +318,12 @@ async function bootApp(): Promise<void> {
     if (session) return;
     const feature = catalog.features.find((f) => f.id === selection.featureId) ?? library.selected;
     const settings = { ...selection.settings };
+    const champ = selection.mode === 'championship' ? loadChampionshipSeason() : null;
+    if (champ && champ.nextRound < champ.rounds.length) {
+      // The season roster is fixed at creation: use its grid size and difficulty.
+      settings.aiCount = Math.max(0, champ.drivers.length - 1);
+      settings.aiDifficulty = champ.aiDifficulty;
+    }
     showBoot(`BUILDING ${feature.name.toUpperCase()}…`, 42);
     await nextPaint(60);
     try {
@@ -313,7 +336,13 @@ async function bootApp(): Promise<void> {
       await nextPaint(40);
       setScreen(null);
       const playerConfig = playerOverride ?? loadCarConfig();
-      if (settings.weather === 'wet') playerConfig.livery.compound = 'wet';
+      if (
+        settings.weather === 'wet' &&
+        playerConfig.livery.compound !== 'intermediate' &&
+        playerConfig.livery.compound !== 'wet'
+      ) {
+        playerConfig.livery.compound = 'wet';
+      }
       // The grid is built immediately below, so the class scan has to be in hand
       // (bounded, so a slow or missing file cannot hold up the race).
       progress(70, `LOADING ${playerConfig.carClass.toUpperCase()} CAR…`);
@@ -337,6 +366,16 @@ async function bootApp(): Promise<void> {
         flags: settings.flags,
         practiceMinutes: settings.practiceMinutes,
         qualifyingMinutes: settings.qualifyingMinutes,
+        championship:
+          selection.mode === 'championship' && champ && champ.nextRound < champ.rounds.length
+            ? { round: champ.nextRound, rounds: champ.rounds.length }
+            : undefined,
+        party:
+          selection.mode === 'party'
+            ? { selfId: partySelfId, members: partyMembers, startAt: pendingPartyStart || undefined }
+            : undefined,
+        onNextRound:
+          selection.mode === 'championship' ? () => void advanceChampionship(selection) : undefined,
         template,
         onExit: endRace,
         onCarFrame: selection.mode === 'party' ? (frame) => multiplayer.sendCarFrame(frame) : undefined,
@@ -361,6 +400,11 @@ async function bootApp(): Promise<void> {
     // on the same grid slot, so the two cars spawned on top of each other.
     const myIndex = Math.max(0, race.members.findIndex((m) => m.id === account?.id));
     partyGrid = { size: Math.max(1, race.members.length), index: myIndex };
+    partyMembers = race.members;
+    partySelfId = account?.id ?? '';
+    // A guest can receive the host's go while the circuit is still building:
+    // keep that time. The host clears any stale value and sets its own below.
+    if (multiplayer.isHost()) pendingPartyStart = 0;
     partyRaceActive = true;
     try {
       await startRace(
@@ -382,6 +426,14 @@ async function bootApp(): Promise<void> {
           // guest in the host's class and livery.
           active.addRemoteCar(member.id, member.car ?? car, slot);
         });
+        if (multiplayer.isHost()) {
+          // The host sets the shared lights-out time and tells the grid.
+          const startsAt = multiplayer.announceRaceGo();
+          pendingPartyStart = startsAt;
+          active.setPartyStart(startsAt);
+        } else if (pendingPartyStart) {
+          active.setPartyStart(pendingPartyStart);
+        }
       } else {
         partyRaceActive = false;
       }
@@ -391,6 +443,40 @@ async function bootApp(): Promise<void> {
       partyGrid = null;
       console.error('[party] failed to start race', err);
     }
+  };
+
+  advanceChampionship = async (selection: RaceSelection): Promise<void> => {
+    // The finished round is already saved; rebuild the next round's circuit.
+    session?.dispose();
+    session = null;
+    partyRaceActive = false;
+    partyMembers = [];
+    partySelfId = '';
+    pendingPartyStart = 0;
+    let season = loadChampionshipSeason();
+    if (!season || season.nextRound >= season.rounds.length) {
+      const config = loadCarConfig();
+      season = createChampionshipSeason({
+        playerName: account?.name ?? config.driverName,
+        aiCount: selection.settings.aiCount,
+        aiDifficulty: selection.settings.aiDifficulty,
+        carClass: config.carClass,
+      });
+    }
+    const next = season;
+    const round = next.rounds[Math.min(next.nextRound, next.rounds.length - 1)];
+    const feature = catalog.features.find((f) => f.id === round.trackId) ?? library.selected;
+    library.select(feature);
+    await startRace({
+      ...selection,
+      mode: 'championship',
+      featureId: feature.id,
+      settings: {
+        ...selection.settings,
+        aiCount: Math.max(0, next.drivers.length - 1),
+        aiDifficulty: next.aiDifficulty,
+      },
+    });
   };
 
   accountUI.onAccountChange = (next) => refreshAccount(next);

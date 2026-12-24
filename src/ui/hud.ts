@@ -59,6 +59,7 @@ export class HUD {
   private mfd = byId('mfd');
   private mfdTyres = byId('mfd-tyres');
   private messageEl = byId('race-message');
+  private flagEl = byId('flag-indicator');
   private lights = byId('start-lights');
   private lightRail = document.querySelectorAll<HTMLElement>('.lights-rail i');
   private lightsLabel = byId('lights-label');
@@ -337,6 +338,17 @@ export class HUD {
 
   hideMessage(): void {
     this.messageEl.classList.add('hidden');
+  }
+
+  /** Persistent race-control banner: yellow, blue or green flag. */
+  setFlag(kind: 'none' | 'yellow' | 'blue' | 'green', text: string): void {
+    if (kind === 'none') {
+      this.flagEl.className = 'flag-indicator hidden';
+      this.flagEl.textContent = '';
+      return;
+    }
+    this.flagEl.className = `flag-indicator flag-${kind}`;
+    this.flagEl.textContent = text;
   }
 
   toast(text: string): void {

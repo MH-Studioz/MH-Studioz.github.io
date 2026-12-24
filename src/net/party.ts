@@ -46,18 +46,35 @@ export interface PartyCarFrame {
   speed: number;
   pos: [number, number, number];
   compound: string;
+  /** Race progress travels with the pose so every client shares one classification. */
+  laps?: number;
+  distance?: number;
+  lastLap?: number;
+  bestLap?: number;
+  finished?: boolean;
+  finishTime?: number;
+  penalty?: number;
+  pitCount?: number;
+  steer?: number;
+  brake?: number;
 }
+
+/** How far ahead of the host's click the lights go out, in milliseconds. */
+export const PARTY_START_DELAY_MS = 4500;
 
 export type PartyStatus = 'idle' | 'connecting' | 'live' | 'error' | 'closed';
 
 type ClientMessage =
   | { type: 'join'; member: Omit<PartyMember, 'isHost'> }
   | { type: 'leave' }
-  | { type: 'frame'; frame: PartyCarFrame };
+  | { type: 'frame'; frame: PartyCarFrame }
+  | { type: 'ping'; t0: number };
 
 type HostMessage =
   | { type: 'lobby'; state: PartySnapshot }
   | { type: 'race-start'; race: PartyRaceConfig }
+  | { type: 'race-go'; startsAt: number }
+  | { type: 'pong'; t0: number; t1: number }
   | { type: 'frame'; from: string; frame: PartyCarFrame }
   | { type: 'error'; message: string };
 
@@ -75,6 +92,8 @@ export class PartyClient {
   onState: ((state: PartySnapshot | null) => void) | null = null;
   onStatus: ((status: PartyStatus, message: string) => void) | null = null;
   onRaceStart: ((race: PartyRaceConfig) => void) | null = null;
+  /** Fires at the start of the countdown, with the local time (epoch ms) of lights out. */
+  onRaceGo: ((localStartAt: number) => void) | null = null;
   onFrame: ((from: string, frame: PartyCarFrame) => void) | null = null;
 
   state: PartySnapshot | null = null;
@@ -87,6 +106,13 @@ export class PartyClient {
   private guestConnection: DataConnection | null = null;
   private hostId = '';
   private disposed = false;
+  /** Guest estimate of host clock minus local clock, milliseconds. */
+  private clockOffset = 0;
+  private offsetKnown = false;
+  private bestRtt = Infinity;
+  private pingTimer: number | null = null;
+  private pendingGoHostTime = 0;
+  private goTimer: number | null = null;
 
   async host(
     member: Omit<PartyMember, 'isHost'>,
@@ -160,9 +186,11 @@ export class PartyClient {
         window.clearTimeout(timeout);
         connection.send({ type: 'join', member: { ...member, id: this.selfId } } satisfies ClientMessage);
         this.emitStatus('live', 'IN THE PARTY');
+        this.startClockSync(connection);
       });
       connection.on('data', (data) => this.receiveHostMessage(data));
       connection.on('close', () => {
+        this.stopClockSync();
         this.emitStatus('closed', 'HOST CLOSED THE PARTY');
         this.state = null;
         this.emitState();
@@ -219,6 +247,48 @@ export class PartyClient {
     }
   }
 
+  /** Host only: start the shared countdown. Returns the local epoch ms of lights out. */
+  sendRaceGo(): number {
+    const startsAt = Date.now() + PARTY_START_DELAY_MS;
+    if (this.role !== 'host' || !this.state) return startsAt;
+    for (const connection of this.connections.values()) {
+      if (connection.open) connection.send({ type: 'race-go', startsAt } satisfies HostMessage);
+    }
+    return startsAt;
+  }
+
+  /** Convert a host clock time to the local clock. */
+  private localFromHost(hostMs: number): number | null {
+    if (!this.offsetKnown) return null;
+    return hostMs - this.clockOffset;
+  }
+
+  /** Guest: estimate the host clock with short ping/pong rounds so lights out lines up. */
+  private startClockSync(connection: DataConnection): void {
+    this.stopClockSync();
+    this.bestRtt = Infinity;
+    let sent = 0;
+    const ping = (): void => {
+      if (!connection.open) return;
+      connection.send({ type: 'ping', t0: Date.now() } satisfies ClientMessage);
+      sent += 1;
+      if (sent >= 16) this.stopClockSync();
+    };
+    ping();
+    this.pingTimer = window.setInterval(ping, 400);
+  }
+
+  private stopClockSync(): void {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.goTimer !== null) {
+      window.clearTimeout(this.goTimer);
+      this.goTimer = null;
+    }
+  }
+
   private openPeer(id?: string): Promise<Peer> {
     return new Promise((resolve, reject) => {
       const peer = id ? new Peer(id, { debug: 0 }) : new Peer({ debug: 0 });
@@ -265,6 +335,12 @@ export class PartyClient {
   private receiveHostData(connection: DataConnection, data: unknown): void {
     if (!this.state || !data || typeof data !== 'object') return;
     const message = data as ClientMessage;
+    if (message.type === 'ping') {
+      if (connection.open) {
+        connection.send({ type: 'pong', t0: Number(message.t0) || 0, t1: Date.now() } satisfies HostMessage);
+      }
+      return;
+    }
     if (message.type === 'join' && message.member?.id && message.member.name) {
       const existing = this.state.members.find((m) => m.id === message.member.id);
       if (!existing) {
@@ -329,11 +405,43 @@ export class PartyClient {
       this.emitStatus('live', 'IN THE PARTY');
     } else if (message.type === 'race-start' && message.race) {
       this.onRaceStart?.(message.race);
+    } else if (message.type === 'pong') {
+      const now = Date.now();
+      const rtt = now - message.t0;
+      // Keep the fastest round trip: it has the least uncertainty.
+      if (rtt >= 0 && rtt < 3000 && rtt <= this.bestRtt + 25) {
+        this.clockOffset = message.t1 + rtt / 2 - now;
+        this.offsetKnown = true;
+        if (rtt < this.bestRtt) this.bestRtt = rtt;
+      }
+    } else if (message.type === 'race-go') {
+      this.pendingGoHostTime = Number(message.startsAt) || 0;
+      this.scheduleRaceGo();
     } else if (message.type === 'frame' && message.frame) {
       this.onFrame?.(message.from, message.frame);
     } else if (message.type === 'error') {
       this.emitStatus('error', message.message);
     }
+  }
+
+  /** Guest: wait for a good clock estimate, then announce the shared lights-out. */
+  private scheduleRaceGo(): void {
+    if (this.goTimer !== null) {
+      window.clearTimeout(this.goTimer);
+      this.goTimer = null;
+    }
+    const emit = (): void => {
+      this.goTimer = null;
+      if (this.role !== 'guest' || !this.pendingGoHostTime) return;
+      const local = this.localFromHost(this.pendingGoHostTime);
+      this.onRaceGo?.(local ?? Date.now() + PARTY_START_DELAY_MS);
+    };
+    if (this.offsetKnown) {
+      emit();
+      return;
+    }
+    // No pong yet: give the estimate a moment, but never hold the grid back.
+    this.goTimer = window.setTimeout(emit, 350);
   }
 
   private handlePeerError(error: { type?: string; message?: string }): void {
@@ -362,6 +470,11 @@ export class PartyClient {
 
   private dispose(): void {
     this.disposed = true;
+    this.stopClockSync();
+    this.offsetKnown = false;
+    this.bestRtt = Infinity;
+    this.clockOffset = 0;
+    this.pendingGoHostTime = 0;
     for (const connection of this.connections.values()) connection.close();
     this.connections.clear();
     this.guestConnection?.close();

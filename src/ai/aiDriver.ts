@@ -1,6 +1,8 @@
 import { CAR_CLASSES } from '../garage/carConfig';
 import { computeAero } from '../physics/aero';
+import type { CompoundId } from '../physics/tyres';
 import type { DriverInput, RaceCar } from '../physics/vehicle';
+import { pitSpan } from '../tracks/trackMath';
 import type { TrackData } from '../tracks/types';
 
 const GRAVITY = 9.81;
@@ -83,8 +85,21 @@ export class AIDriver {
   readonly skill: number;
   private track: TrackData;
   /** Target speed per sample, m/s. */
-  private readonly profile: Float32Array;
+  private profile: Float32Array;
   private readonly ds: number;
+  /** Current track water at this car, 0..1 (rain sessions dry out as it runs). */
+  private wetness: number;
+  /** Race control: slow for a yellow flag, yield for a blue flag. */
+  caution = false;
+  blueFlag = false;
+  /** Visible pit stop state machine. */
+  private pitPhase: 'none' | 'lane' = 'none';
+  private pitRequested = false;
+  private pitTimer = 0;
+  private pitStopped = false;
+  private pitServiced = false;
+  private pitBoxIndex = 0;
+  private laneSpacing = 4;
   private decisionTimer = 0;
   private cachedInput: DriverInput = { throttle: 0, brake: 0, steer: 0 };
   private targetLateral = 0;
@@ -101,8 +116,8 @@ export class AIDriver {
   private aimOverride: number | null = null;
   /** Reaction delay based on how far back the grid box is, seconds. */
   private launchDelay = 0;
-  private readonly classPace: number;
-  private readonly latMu: number;
+  private classPace: number;
+  private latMu: number;
   private readonly cla: number;
   private readonly cda: number;
   private readonly mass: number;
@@ -143,7 +158,14 @@ export class AIDriver {
     this.skill = this.aggression;
     this.mistakesEnabled = options?.mistakes !== false;
     const carClass = car.config.carClass;
+    this.wetness = car.wetness;
     this.classPace = 1 - car.wetness * 0.08;
+    const pitLane = car.track.pitLane;
+    if (pitLane.length > 1) {
+      const step = pitLane[0].distanceTo(pitLane[1]);
+      if (step > 0.1) this.laneSpacing = step;
+      else this.laneSpacing = Math.max(1, car.track.length / 1000);
+    }
     const surface = car.track.surface === 'gravel' ? 0.82 : 1;
     // The 1.42 allowance covers the tyre peak plus the downforce the closed and
     // open-wheel classes carry. A kart has no wing at all, so that factor made
@@ -268,8 +290,55 @@ export class AIDriver {
     return (0.8 + ((this.pace - 50) / 60) * 0.3) * this.classPace;
   }
 
+  /** True while the car is committed to a pit stop or driving through the lane. */
+  get pitting(): boolean {
+    return this.pitRequested || this.pitPhase !== 'none' || this.car.inPitLane || this.car.servicing;
+  }
+
+  /**
+   * Pit call: worn tyres, or the wrong tyre for the water left on the track.
+   * Rain sessions start on wets, dry out along the racing line and the AI has
+   * to come in for intermediates, then slicks, like everyone else.
+   */
   get wantsPit(): boolean {
-    return this.car.tyreLife < 0.26 && this.car.pitCount < 3;
+    if (this.car.pitCount >= 3) return false;
+    if (this.car.tyreLife < 0.26) return true;
+    const compound = this.car.getCompound();
+    const w = this.car.wetness;
+    if (compound === 'wet' && w < 0.5) return true;
+    if (compound === 'intermediate' && (w < 0.2 || w > 0.85)) return true;
+    if ((compound === 'soft' || compound === 'medium' || compound === 'hard') && w > 0.35) return true;
+    return false;
+  }
+
+  /** Queue a visible pit stop for the compound chosen by the pit wall. */
+  requestPit(compound: CompoundId): void {
+    if (this.pitting) return;
+    this.pitRequested = true;
+    this.pitPhase = 'none';
+    this.pitTimer = 0;
+    this.pitStopped = false;
+    this.pitServiced = false;
+    this.car.pitCompound = compound;
+  }
+
+  /** Track water changed: re-plan grip, pace and the speed profile. */
+  updateTrackWetness(wetness: number): void {
+    const w = clamp(wetness, 0, 1);
+    if (Math.abs(w - this.wetness) < 0.012) return;
+    this.wetness = w;
+    const carClass = this.car.config.carClass;
+    this.classPace = 1 - w * 0.08;
+    const surface = this.track.surface === 'gravel' ? 0.82 : 1;
+    const tyrePeak = this.car.planar
+      ? 1.05
+      : carClass === 'kart'
+        ? 1.0
+        : carClass === 'truck'
+          ? 1.15
+          : 1.42;
+    this.latMu = CAR_CLASSES[carClass].grip * tyrePeak * surface * (1 - w * 0.16);
+    this.profile = this.buildProfile();
   }
 
   /** Line offset at a sample, blended with the current avoidance offset. */
@@ -311,6 +380,13 @@ export class AIDriver {
     this.lastLineError = 0;
     this.cachedInput = { throttle: 0, brake: 0, steer: 0 };
     this.debug = { targetSpeed: 0, aimOffset: 0, headingError: 0, steerAngle: 0, avoid: 0 };
+    this.caution = false;
+    this.blueFlag = false;
+    this.pitPhase = 'none';
+    this.pitRequested = false;
+    this.pitTimer = 0;
+    this.pitStopped = false;
+    this.pitServiced = false;
   }
 
   update(dt: number, opponents: RaceCar[]): DriverInput {
@@ -414,6 +490,17 @@ export class AIDriver {
       return this.cachedInput;
     }
 
+    // ------- visible pit stop ---------------------------------------------
+    if (this.pitPhase === 'none' && this.pitRequested) {
+      const toEntry = (((this.track.pitEntryU - car.u) % 1) + 1) % 1 * this.track.length;
+      // Leave enough room to slow to the limiter and move over to the lane.
+      if (toEntry > 0.5 && toEntry < 220 + speed * 7) this.pitPhase = 'lane';
+    }
+    if (this.pitPhase === 'lane') {
+      this.cachedInput = this.updatePit(speed);
+      return this.cachedInput;
+    }
+
     // ------- target speed -------------------------------------------------
     let targetSpeed = this.profile[index] * pace;
     // Apex a couple of car lengths ahead may be slower than here even though
@@ -426,6 +513,9 @@ export class AIDriver {
       const limit = Math.sqrt(apex * apex + 2 * decelAvailable * (k * ds));
       if (limit < targetSpeed) targetSpeed = limit;
     }
+    // Race control flags: lift for a yellow flag, yield when a lap down.
+    if (this.caution) targetSpeed = Math.min(targetSpeed, Math.max(8, targetSpeed * 0.55));
+    if (this.blueFlag) targetSpeed = Math.min(targetSpeed, Math.max(9, targetSpeed * 0.88));
 
     // ------- avoidance (simplix Runaround) --------------------------------
     let closing: RaceCar | null = null;
@@ -777,6 +867,133 @@ export class AIDriver {
 
     this.cachedInput = { throttle, brake, steer };
     return this.cachedInput;
+  }
+
+  /**
+   * Drive the pit lane: brake to the 80 km/h limiter, follow the lane ribbon,
+   * stop in the box while the crew works, then rejoin at the lane exit. The
+   * time spent here is the real cost of the stop.
+   */
+  private updatePit(speed: number): DriverInput {
+    const car = this.car;
+    const track = this.track;
+    const lane = track.pitLane;
+    // The pit controller runs on the 30 Hz decision tick.
+    this.pitTimer += 1 / 30;
+    if (car.servicing) this.pitStopped = true;
+    if (this.pitStopped && !car.servicing) this.pitServiced = true;
+    const release = (): DriverInput => {
+      this.pitPhase = 'none';
+      this.pitRequested = false;
+      this.pitTimer = 0;
+      this.pitStopped = false;
+      this.pitServiced = false;
+      this.steerOutput = 0;
+      this.car.pitCompound = this.car.getCompound();
+      return { throttle: 0, brake: 0, steer: 0 };
+    };
+    if (lane.length < 4) return release();
+    if (this.pitServiced && !car.servicing && !car.inPitLane && !car.pitArmed) return release();
+    if ((!this.pitServiced && this.pitTimer > 45) || this.pitTimer > 90) return release();
+
+    let k = 0;
+    let best = Infinity;
+    for (let i = 0; i < lane.length; i++) {
+      const dx = lane[i].x - car.pos.x;
+      const dz = lane[i].z - car.pos.z;
+      const d = dx * dx + dz * dz;
+      if (d < best) {
+        best = d;
+        k = i;
+      }
+    }
+    const spacing = Math.max(1, this.laneSpacing);
+    const span = Math.max(0.0001, pitSpan(track.pitEntryU, track.pitExitU));
+    const boxIndex = Math.round((pitSpan(track.pitEntryU, track.pitBoxU) / span) * (lane.length - 1));
+    const toBox = (boxIndex - k) * spacing;
+    const forwardToEntry = (((track.pitEntryU - car.u) % 1) + 1) % 1 * track.length;
+    // Just past the entry line the wrap-around distance is nearly a full lap;
+    // that is not "before the entry", it is already in the entry zone.
+    const pastEntry = forwardToEntry > track.length * 0.9;
+    if (!this.pitServiced && toBox < -20) return release();
+
+    const aheadM = clamp(9 + speed * 0.3, 9, 30);
+    const steps = Math.max(2, Math.round(aheadM / spacing));
+    const limiter = 80 / 3.6 - 0.6;
+    let targetSpeed = limiter;
+    let tx: number;
+    let tz: number;
+    if (forwardToEntry > 4 && !pastEntry && !car.inPitLane) {
+      // Still on the circuit: hold the limiter at the entry line and move to
+      // the pit-side edge so the lane can be joined without hitting the wall.
+      const toEntry = forwardToEntry;
+      const stopDist = Math.max(0, toEntry - 4);
+      const entrySpeed = Math.sqrt(limiter * limiter + 2 * 5.5 * stopDist);
+      targetSpeed = Math.min(this.profile[car.index] * this.paceFactor(), entrySpeed);
+      const blend = clamp(1 - (toEntry - 6) / 80, 0, 1);
+      const aheadIndex = (car.index + Math.max(2, Math.round(aheadM / this.ds))) % track.samples.length;
+      const s = track.samples[aheadIndex];
+      const preLat = track.pitSide * Math.max(0, s.width / 2 - 0.6) * blend;
+      tx = s.pos.x + s.right.x * preLat;
+      tz = s.pos.z + s.right.z * preLat;
+    } else {
+      // In the lane: chase a point a few car lengths further down the lane.
+      const point = lane[Math.min(lane.length - 1, k + steps)];
+      tx = point.x;
+      tz = point.z;
+      if (!this.pitServiced) {
+        if (toBox > 0) {
+          targetSpeed = Math.min(limiter, Math.sqrt(2 * 4.2 * Math.max(0, toBox - 2)) + 1.0);
+        }
+        if (toBox < 14 && car.inPitLane) {
+          // Roll gently into the box; once the car is in the window the crew
+          // takes over and the physics holds it stationary.
+          targetSpeed = car.servicing ? 0 : clamp(Math.max(1.4, toBox * 0.45), 1.4, limiter);
+        }
+      }
+    }
+
+    let throttle = 0;
+    let brake = 0;
+    const overspeed = speed - targetSpeed;
+    if (targetSpeed <= 0.01) {
+      throttle = 0;
+      brake = speed > 0.2 ? 0.7 : 1;
+    } else if (overspeed > 0.15) {
+      const demand = Math.pow(overspeed / 2.0, 3);
+      brake = clamp(0.12 + this.brakePid.sample(demand, demand - this.lastBrakeDemand), 0, 1);
+      this.lastBrakeDemand = demand;
+      throttle = 0;
+    } else {
+      this.lastBrakeDemand = 0;
+      throttle = clamp(0.4 + (targetSpeed - speed) * 0.3, 0.3, 0.75);
+    }
+    if (car.servicing) {
+      throttle = 0;
+      brake = 1;
+    }
+
+    const headingError = wrapAngle(Math.atan2(tx - car.pos.x, tz - car.pos.z) - car.heading);
+    const aimDistance = Math.max(4, Math.hypot(tx - car.pos.x, tz - car.pos.z));
+    const wheelbase = CAR_CLASSES[car.config.carClass].wheelbase;
+    let steerAngle = Math.atan((wheelbase * 2 * Math.sin(headingError)) / aimDistance);
+    if (speed >= 4) {
+      steerAngle += 0.08 * (speed * car.sample.curvature - car.yawRate) * 0.55;
+    }
+    let steer = clamp(steerAngle / Math.max(0.02, car.maxSteerAngle), -1, 1);
+    if (car.planar) {
+      steer = Math.sign(steer) * Math.pow(Math.abs(steer), 1 / 1.15);
+    }
+    this.steerOutput += clamp(steer - this.steerOutput, -0.16, 0.16);
+    steer = this.steerOutput;
+    this.debug = {
+      targetSpeed,
+      aimOffset: car.lateral,
+      headingError,
+      steerAngle,
+      avoid: 0,
+    };
+    return { throttle, brake, steer };
   }
 
   /** Throttle from the sign and size of the speed error, m/s. */

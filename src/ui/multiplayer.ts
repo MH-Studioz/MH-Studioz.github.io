@@ -15,6 +15,8 @@ export interface MultiplayerCallbacks {
   onBack: () => void;
   requestAccount: (after: () => void) => void;
   onRaceStart: (race: PartyRaceConfig) => void;
+  /** The shared countdown can start: local epoch ms of lights out. */
+  onRaceGo: (localStartAt: number) => void;
   onFrame: (from: string, frame: PartyCarFrame) => void;
 }
 
@@ -60,6 +62,7 @@ export class MultiplayerUI {
       if (status === 'closed' || status === 'idle') this.renderLobby(null);
     };
     this.client.onRaceStart = (race) => this.callbacks.onRaceStart(race);
+    this.client.onRaceGo = (at) => this.callbacks.onRaceGo(at);
     this.client.onFrame = (from, frame) => this.callbacks.onFrame(from, frame);
     byId('mp-back').addEventListener('click', () => {
       this.client.leave();
@@ -102,8 +105,17 @@ export class MultiplayerUI {
     this.client.sendFrame(frame);
   }
 
+  /** Host only: signal the shared lights-out time. Returns it in local epoch ms. */
+  announceRaceGo(): number {
+    return this.client.sendRaceGo();
+  }
+
   isInParty(): boolean {
     return Boolean(this.client.state);
+  }
+
+  isHost(): boolean {
+    return this.client.role === 'host';
   }
 
   setAccount(account: DriverAccount | null): void {
@@ -197,13 +209,15 @@ export class MultiplayerUI {
 
   private conditionLabel(): string {
     const settings = loadRaceSettings();
-    return `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · ${settings.aiCount} AI`;
+    return `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · PARTY GRID`;
   }
 
   private startPartyRace(): void {
     if (!this.account || this.client.role !== 'host' || !this.client.state) return;
     const config = loadCarConfig();
-    const settings = { ...loadRaceSettings() };
+    // A party race is between the people on the grid: every client would run
+    // its own AI field, so shared results are only fair without bots.
+    const settings = { ...loadRaceSettings(), aiCount: 0 };
     const car = {
       ...config,
       driverName: this.account.name,

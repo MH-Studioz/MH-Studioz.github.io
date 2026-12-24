@@ -27,7 +27,7 @@ export const MAX_AI_OPPONENTS = 20;
 export const MAX_LAPS = 50;
 
 export interface RaceSelection {
-  mode: 'quick' | 'timetrial' | 'weekend' | 'party';
+  mode: 'quick' | 'timetrial' | 'weekend' | 'party' | 'championship';
   featureId: string;
   laps: number;
   settings: RaceSettings;

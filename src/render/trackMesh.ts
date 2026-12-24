@@ -1014,6 +1014,36 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   group.add(buildMarshalPosts(track));
   group.add(buildSponsorBoards(track));
   group.add(buildRubberLine(track));
+  group.userData.asphalt = asphalt;
+  if (wet && track.surface === 'asphalt') {
+    // The drying line: a ribbon along the racing line that fades in as the
+    // session dries the line and the surrounding asphalt stays wet.
+    const dryMaterial = new THREE.MeshStandardMaterial({
+      color: track.night ? '#b6bac0' : '#e8e4d8',
+      roughness: 0.92,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const dryLine = buildRibbon(
+      track,
+      (s) => {
+        const off = (track.racingLine.offsets[s.index] ?? 0) * 0.85;
+        const w = Math.min(2.4, Math.max(1.1, s.width * 0.18));
+        return [off - w, off + w];
+      },
+      0.02,
+      dryMaterial,
+      9,
+    );
+    dryLine.name = 'dry-line';
+    dryLine.visible = false;
+    dryLine.renderOrder = 1;
+    group.userData.dryLine = dryLine;
+    group.add(dryLine);
+  }
   addStartGantry(group, track);
   addStartGrid(group, track);
   addBrakingBoards(group, track);
