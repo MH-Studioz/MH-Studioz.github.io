@@ -485,15 +485,51 @@ function addPitEntryLines(group: THREE.Group, track: TrackData): void {
   }
 }
 
+const WIND_FLAG_WIDTH = 1.4;
+
+/** Cloth flag material whose free edge ripples in the wind. */
+function windFlagMaterial(color: string): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.78,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = { value: 0 };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float flagWeight = clamp(position.x / ${WIND_FLAG_WIDTH.toFixed(2)}, 0.0, 1.0);
+        vec3 flagWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+        float flagPhase = flagWorld.x * 0.37 + flagWorld.z * 0.41;
+        transformed.z += (
+          sin(position.x * 5.2 - uTime * 7.5 + flagPhase) * 0.17 +
+          sin(position.x * 9.0 - uTime * 11.0 + flagPhase * 1.7) * 0.05
+        ) * flagWeight;
+        transformed.y += cos(position.x * 4.1 - uTime * 6.0 + flagPhase) * 0.06 * flagWeight;`,
+      );
+    material.userData.shader = shader;
+  };
+  material.customProgramCacheKey = () => 'gp26-wind-flag';
+  return material;
+}
+
 /** Trackside furniture that makes a circuit read as a real venue, not a ribbon. */
-function addTracksideDecor(group: THREE.Group, track: TrackData): void {
+function addTracksideDecor(group: THREE.Group, track: TrackData, windFlags: THREE.MeshStandardMaterial[]): void {
   const samples = track.samples;
   const n = samples.length;
   const poleMat = new THREE.MeshStandardMaterial({ color: '#59616b', roughness: 0.5, metalness: 0.55 });
   const cameraMat = new THREE.MeshStandardMaterial({ color: '#171b21', roughness: 0.55, metalness: 0.45 });
-  const flagMats = ['#e10600', '#f5f5f5', '#2f7dff', '#ffd400'].map(
-    (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.8, side: THREE.DoubleSide }),
-  );
+  const flagMats = ['#e10600', '#f5f5f5', '#2f7dff', '#ffd400'].map((color) => {
+    const material = windFlagMaterial(color);
+    windFlags.push(material);
+    return material;
+  });
+  const flagGeo = new THREE.PlaneGeometry(1.4, 0.78, 10, 4);
+  flagGeo.translate(0.7, 0, 0);
 
   // Flag poles at regular marshal points.
   for (let i = 0; i < 14; i++) {
@@ -504,9 +540,8 @@ function addTracksideDecor(group: THREE.Group, track: TrackData): void {
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 5.2, 6), poleMat);
     mast.position.y = 2.6;
     flag.add(mast);
-    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.78), flagMats[i % flagMats.length]);
-    cloth.position.set(0.7, 4.8, 0.02);
-    cloth.rotation.y = Math.PI / 2;
+    const cloth = new THREE.Mesh(flagGeo, flagMats[i % flagMats.length]);
+    cloth.position.set(0.02, 4.8, 0);
     flag.add(cloth);
     group.add(flag);
   }
@@ -801,11 +836,14 @@ function buildTireWalls(track: TrackData): THREE.Group {
   return group;
 }
 
-function buildMarshalPosts(track: TrackData): THREE.Group {
+function buildMarshalPosts(track: TrackData, windFlags: THREE.MeshStandardMaterial[]): THREE.Group {
   const group = new THREE.Group();
   const postMat = new THREE.MeshStandardMaterial({ color: '#d9dde2', roughness: 0.55, metalness: 0.15 });
   const hutMat = new THREE.MeshStandardMaterial({ color: '#2b3038', roughness: 0.7, metalness: 0.2 });
-  const flagMat = new THREE.MeshStandardMaterial({ color: '#ffb000', side: THREE.DoubleSide, roughness: 0.8 });
+  const flagMat = windFlagMaterial('#ffb000');
+  windFlags.push(flagMat);
+  const flagGeo = new THREE.PlaneGeometry(1.3, 0.72, 10, 4);
+  flagGeo.translate(0.65, 0, 0);
   const corners = track.corners.filter((c) => c.radius < 200).slice(0, 8);
   for (const corner of corners) {
     const sample = track.samples[corner.index];
@@ -818,9 +856,8 @@ function buildMarshalPosts(track: TrackData): THREE.Group {
     const hut = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.05, 1.1), hutMat);
     hut.position.set(0, 0.55, 0.1);
     post.add(hut);
-    const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.72), flagMat);
-    flag.position.set(0.68, 3.55, 0.02);
-    flag.rotation.y = Math.PI / 2;
+    const flag = new THREE.Mesh(flagGeo, flagMat);
+    flag.position.set(0.02, 3.55, 0);
     post.add(flag);
     group.add(post);
   }
@@ -915,6 +952,8 @@ function addStartGrid(group: THREE.Group, track: TrackData): void {
 export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   const group = new THREE.Group();
   group.name = 'circuit';
+  const windFlags: THREE.MeshStandardMaterial[] = [];
+  (group.userData as { windFlags?: THREE.MeshStandardMaterial[] }).windFlags = windFlags;
 
   const asphalt = new THREE.MeshStandardMaterial({
     map: track.surface === 'gravel' ? GRAVEL_TEXTURE : ASPHALT_TEXTURE,
@@ -1011,7 +1050,7 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   group.add(buildBarriers(track));
   group.add(buildPitLane(track));
   group.add(buildTireWalls(track));
-  group.add(buildMarshalPosts(track));
+  group.add(buildMarshalPosts(track, windFlags));
   group.add(buildSponsorBoards(track));
   group.add(buildRubberLine(track));
   group.userData.asphalt = asphalt;
@@ -1050,7 +1089,7 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   addDrsBoards(group, track);
   addOverpass(group, track);
   addPitEntryLines(group, track);
-  addTracksideDecor(group, track);
+  addTracksideDecor(group, track, windFlags);
   if (track.surface === 'gravel') addRallyDecor(group, track);
   return group;
 }

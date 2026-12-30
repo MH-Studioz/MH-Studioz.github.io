@@ -643,8 +643,10 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
 
   group.add(new THREE.HemisphereLight(night ? '#1b2b4a' : '#cfe6ff', night ? '#050608' : GROUND_COLORS[palette], night ? 0.75 : 1.15));
 
-  const sun = new THREE.DirectionalLight(night ? '#a9c7ff' : '#fff3dc', night ? 0.9 : 2.4);
-  sun.position.set(track.center.x + size * 0.5, Math.max(120, size * 0.7), track.center.z + size * 0.35);
+  // A low, warm sun: it sits near the horizon in the chase view, throws long
+  // shadows across the circuit and gives the lens flare a chance to fire.
+  const sun = new THREE.DirectionalLight(night ? '#a9c7ff' : '#ffe6bd', night ? 0.9 : 2.4);
+  sun.position.set(track.center.x + size * 0.72, Math.max(60, size * 0.2), track.center.z + size * 0.5);
   if (!night) {
     const sunDir = sun.position.clone().sub(track.center).normalize();
     const disc = new THREE.Mesh(
@@ -653,6 +655,7 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
     );
     disc.position.copy(track.center).addScaledVector(sunDir, 3000);
     group.add(disc);
+    (group.userData as { sunPosition?: THREE.Vector3 }).sunPosition = disc.position.clone();
   }
   sun.target.position.copy(track.center);
   sun.castShadow = !night;

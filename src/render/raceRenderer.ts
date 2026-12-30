@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { GhostSample } from '../account/records';
 import type { CarConfig } from '../garage/carConfig';
 import type { PartyCarFrame } from '../net/party';
@@ -13,6 +14,7 @@ import type { TrackData } from '../tracks/types';
 import { CameraRig, type CameraMode } from './cameraRig';
 import { CarVisual } from './carVisual';
 import { buildEnvironment } from './environment';
+import { SmokeSystem } from './smoke';
 import { SparkSystem } from './sparks';
 import { buildRacingLineMesh, buildTrackGroup } from './trackMesh';
 
@@ -61,6 +63,76 @@ const SpeedBlurShader = {
   `,
 };
 
+/**
+ * Final lens pass: a warm solar glare with faint ghosts, a soft vignette, fine
+ * film grain and a little chromatic aberration toward the frame edges.
+ */
+const LensShader = {
+  name: 'LensShader',
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uTime: { value: 0 },
+    uSun: { value: new THREE.Vector2(0.5, 0.5) },
+    uSunVisible: { value: 0 },
+    uAspect: { value: 1 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform vec2 uSun;
+    uniform float uSunVisible;
+    uniform float uAspect;
+    varying vec2 vUv;
+
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+    }
+
+    void main() {
+      vec2 c = vUv - 0.5;
+      vec2 ca = c * dot(c, c) * 0.0045;
+      vec3 col;
+      col.r = texture2D(tDiffuse, vUv + ca).r;
+      col.g = texture2D(tDiffuse, vUv).g;
+      col.b = texture2D(tDiffuse, vUv - ca).b;
+
+      if (uSunVisible > 0.001) {
+        vec2 sd = (vUv - uSun) * vec2(uAspect, 1.0);
+        float dist = length(sd);
+        float core = exp(-dist * dist * 1500.0);
+        float halo = exp(-dist * 22.0) * 0.22;
+        float streak = exp(-abs(sd.y) * 140.0) * exp(-abs(sd.x) * 4.2) * 0.32;
+        vec3 warm = vec3(1.0, 0.84, 0.58);
+        vec3 flare = warm * (core * 1.35 + halo + streak);
+        vec2 axis = vec2(0.5) - uSun;
+        for (int i = 1; i <= 4; i++) {
+          float fi = float(i);
+          vec2 gp = uSun + axis * (1.2 + fi * 0.38);
+          vec2 gd = (vUv - gp) * vec2(uAspect, 1.0);
+          float gr = 0.024 + fi * 0.011;
+          float ring = 1.0 - smoothstep(gr * 0.5, gr, length(gd));
+          vec3 tint = i == 1 ? vec3(1.0, 0.55, 0.3) : i == 2 ? vec3(0.45, 0.8, 1.0) : i == 3 ? vec3(0.9, 0.65, 1.0) : vec3(1.0, 0.85, 0.55);
+          flare += tint * ring * ring * 0.05 / (0.8 + fi * 0.3);
+        }
+        col += flare * uSunVisible;
+      }
+
+      float vig = 1.0 - smoothstep(0.34, 0.86, length(c * vec2(1.12, 1.0)));
+      col *= mix(0.72, 1.0, vig);
+      float grain = (hash(vUv * vec2(1280.0, 720.0) + floor(uTime * 24.0)) - 0.5) * 0.02;
+      col += grain * (0.2 + 0.8 * clamp(dot(col, vec3(0.3333)), 0.0, 1.0));
+      gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+    }
+  `,
+};
+
 interface GhostFrame {
   pos: THREE.Vector3;
   heading: number;
@@ -100,8 +172,15 @@ export class RaceRenderer {
   private qualityLow = false;
   private qualityWarmup = 3.5;
   private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
   private readonly blurPass: ShaderPass;
+  private readonly lensPass: ShaderPass;
+  private readonly smoke: SmokeSystem;
   private readonly sparks = new SparkSystem();
+  private windFlags: THREE.MeshStandardMaterial[] = [];
+  private windTime = 0;
+  private lensTime = 0;
+  private sunPosition: THREE.Vector3 | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -154,8 +233,10 @@ export class RaceRenderer {
     pmrem.dispose();
 
     this.wetWeather = weather === 'wet';
+    this.smoke = new SmokeSystem(this.wetWeather);
     const environment = buildEnvironment(track, weather === 'wet');
     this.rain = (environment.userData as { rain?: THREE.LineSegments }).rain ?? null;
+    this.sunPosition = (environment.userData as { sunPosition?: THREE.Vector3 }).sunPosition ?? null;
     const fog = (environment.userData as { fog?: THREE.Fog }).fog;
     if (fog) this.scene.fog = fog;
     this.scene.background = new THREE.Color(track.night ? '#04060c' : '#a9c6da');
@@ -168,8 +249,10 @@ export class RaceRenderer {
     };
     this.asphalt = trackData.asphalt ?? null;
     this.dryLine = trackData.dryLine ?? null;
+    this.windFlags = (this.trackGroup.userData as { windFlags?: THREE.MeshStandardMaterial[] }).windFlags ?? [];
     this.scene.add(this.trackGroup);
     this.scene.add(this.sparks.object);
+    this.scene.add(this.smoke.object);
 
     this.rig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
 
@@ -199,8 +282,17 @@ export class RaceRenderer {
     });
     this.composer = new EffectComposer(this.renderer, composerTarget);
     this.composer.addPass(new RenderPass(this.scene, this.rig.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(1, 1),
+      coarsePointer ? 0.24 : 0.36,
+      0.55,
+      0.86,
+    );
+    this.composer.addPass(this.bloomPass);
     this.blurPass = new ShaderPass(SpeedBlurShader);
     this.composer.addPass(this.blurPass);
+    this.lensPass = new ShaderPass(LensShader);
+    this.composer.addPass(this.lensPass);
     this.composer.addPass(new OutputPass());
 
     // Size the drawing buffer now: without this the canvas rendered at three.js's
@@ -298,6 +390,13 @@ export class RaceRenderer {
       this.syncCar(i, cars[i], dt);
     }
     this.sparks.update(dt, cars, playerIndex);
+    this.smoke.update(dt, cars, playerIndex);
+    this.lensTime += dt;
+    this.windTime += dt;
+    for (const material of this.windFlags) {
+      const shader = material.userData.shader as { uniforms?: { uTime?: { value: number } } } | undefined;
+      if (shader?.uniforms?.uTime) shader.uniforms.uTime.value = this.windTime;
+    }
     const player = cars[playerIndex];
     const playerKmh = player ? Math.abs(player.speedKmh) : 0;
     this.blurPass.uniforms.uStrength.value = THREE.MathUtils.smoothstep(playerKmh, 65, 300) * 0.044;
@@ -522,6 +621,35 @@ export class RaceRenderer {
       THREE.MathUtils.clamp(focus.x * 0.5 + 0.5, 0.12, 0.88),
       THREE.MathUtils.clamp(focus.y * 0.5 + 0.5, 0.12, 0.88),
     );
+    const lens = this.lensPass.uniforms;
+    let sunVisible = 0;
+    if (this.sunPosition) {
+      _sunVec.copy(this.sunPosition).sub(camera.position);
+      const distance = _sunVec.length();
+      if (distance > 1) {
+        _sunVec.multiplyScalar(1 / distance);
+        camera.getWorldDirection(_viewDir);
+        const facing = _sunVec.dot(_viewDir);
+        if (facing > 0.1 && !this.wetWeather) {
+          _sunPoint.copy(camera.position).addScaledVector(_sunVec, 1200).project(camera);
+          if (_sunPoint.z < 1 && Math.abs(_sunPoint.x) < 1.35 && Math.abs(_sunPoint.y) < 1.35) {
+            (lens.uSun.value as THREE.Vector2).set(
+              THREE.MathUtils.clamp(_sunPoint.x * 0.5 + 0.5, -0.2, 1.2),
+              THREE.MathUtils.clamp(_sunPoint.y * 0.5 + 0.5, -0.2, 1.2),
+            );
+            const edge = 1 - THREE.MathUtils.smoothstep(
+              Math.max(Math.abs(_sunPoint.x), Math.abs(_sunPoint.y)),
+              0.95,
+              1.35,
+            );
+            sunVisible = THREE.MathUtils.smoothstep(facing, 0.12, 0.42) * Math.max(0, edge);
+          }
+        }
+      }
+    }
+    lens.uSunVisible.value = sunVisible;
+    lens.uTime.value = this.lensTime;
+    lens.uAspect.value = camera.aspect;
     this.composer.render();
   }
 
@@ -680,6 +808,7 @@ export class RaceRenderer {
     this.disposed = true;
     this.removeGhost();
     this.sparks.dispose();
+    this.smoke.dispose();
     this.composer.dispose();
     for (const visual of this.remoteVisuals.values()) this.scene.remove(visual.group);
     this.remoteVisuals.clear();
@@ -688,6 +817,10 @@ export class RaceRenderer {
     // them here or a restart would render an empty car.
   }
 }
+
+const _sunVec = new THREE.Vector3();
+const _viewDir = new THREE.Vector3();
+const _sunPoint = new THREE.Vector3();
 
 function shortestAngle(from: number, to: number): number {
   let d = (to - from) % (Math.PI * 2);
