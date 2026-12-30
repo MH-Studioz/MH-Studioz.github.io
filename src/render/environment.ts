@@ -36,6 +36,112 @@ const GROUND_COLORS: Record<Palette, string> = {
   forest: '#253c27',
 };
 
+/** Hill height in metres at full distance from the circuit, per palette. */
+const TERRAIN_AMPLITUDE: Record<Palette, number> = {
+  park: 26,
+  desert: 20,
+  urban: 6,
+  forest: 36,
+};
+
+/** Grass tint per palette, used as vertex colour under the shared grass texture. */
+const GROUND_TINTS: Record<Palette, [number, number, number]> = {
+  park: [0.5, 0.72, 0.38],
+  desert: [0.82, 0.72, 0.52],
+  urban: [0.55, 0.58, 0.62],
+  forest: [0.38, 0.59, 0.33],
+};
+
+interface TerrainField {
+  heightAt(x: number, z: number): number;
+}
+
+/**
+ * Height field for the displaced ground: flat in the track corridor (the
+ * circuit's own terrain ribbon and run-off live there), then rolling hills
+ * rise from about 150 m out and carry on to the edge of the map.
+ */
+function makeTerrainField(track: TrackData, palette: Palette): TerrainField {
+  const samples = track.samples;
+  const stride = Math.max(1, Math.floor(samples.length / 96));
+  const coarse: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < samples.length; i += stride) coarse.push({ x: samples[i].pos.x, z: samples[i].pos.z });
+  const seed = ((seedFrom(track.id) % 1000) / 1000) * Math.PI * 2;
+  const amplitude = TERRAIN_AMPLITUDE[palette];
+  const rampStart = 146;
+  const rampEnd = 360;
+  const nearest = (x: number, z: number): number => {
+    let best = Infinity;
+    for (let i = 0; i < coarse.length; i++) {
+      const dx = coarse[i].x - x;
+      const dz = coarse[i].z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < best) best = d2;
+    }
+    return Math.sqrt(best);
+  };
+  return {
+    heightAt(x: number, z: number): number {
+      const d = nearest(x, z);
+      if (d <= rampStart) return -0.06;
+      const t = Math.min(1, (d - rampStart) / (rampEnd - rampStart));
+      const ease = t * t * (3 - 2 * t);
+      // Broad ridges and valleys from three non-aligned wave trains.
+      const a = Math.sin(x * 0.011 + seed) * Math.sin(z * 0.013 - seed * 0.7);
+      const b = Math.sin((x + z) * 0.0062 + seed * 1.7);
+      const c = Math.sin((x - z) * 0.019 + seed * 2.3);
+      const hill = 0.56 + 0.44 * (a * 0.62 + b * 0.28 + c * 0.1);
+      return -0.06 + ease * amplitude * hill;
+    },
+  };
+}
+
+/** A displaced, vertex-coloured ground plane with real rolling hills. */
+function buildTerrainGround(
+  track: TrackData,
+  palette: Palette,
+  terrain: TerrainField,
+  groundTex: THREE.CanvasTexture | null,
+): THREE.Mesh {
+  const segments = 196;
+  const span = 5200;
+  const geo = new THREE.PlaneGeometry(span, span, segments, segments);
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(track.center.x, 0, track.center.z);
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const tint = GROUND_TINTS[palette];
+  const amplitude = TERRAIN_AMPLITUDE[palette];
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const h = terrain.heightAt(x, z);
+    pos.setY(i, h);
+    const rise = Math.max(0, Math.min(1, (h + 0.06) / Math.max(1, amplitude * 0.9)));
+    const ripple = 0.92 + 0.08 * Math.sin(x * 0.045 + z * 0.06) + 0.04 * Math.sin(x * 0.019 - z * 0.027);
+    const shade = (0.82 + 0.22 * rise) * ripple;
+    colors[i * 3] = Math.min(1, tint[0] * shade + rise * 0.08);
+    colors[i * 3 + 1] = Math.min(1, tint[1] * shade + rise * 0.06);
+    colors[i * 3 + 2] = Math.min(1, tint[2] * shade * (1 - rise * 0.15));
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  if (groundTex) {
+    groundTex.repeat.set(palette === 'desert' ? 90 : 180, palette === 'desert' ? 90 : 180);
+    groundTex.anisotropy = 8;
+  }
+  const mat = new THREE.MeshStandardMaterial({
+    map: groundTex,
+    vertexColors: true,
+    roughness: 0.98,
+    metalness: 0.01,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'terrain-ground';
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
 function skyMaterial(night: boolean): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -236,7 +342,12 @@ function addInstanced(
   group.add(mesh);
 }
 
-function addScenery(group: THREE.Group, track: TrackData, palette: Palette): void {
+function addScenery(
+  group: THREE.Group,
+  track: TrackData,
+  palette: Palette,
+  terrainHeight: (x: number, z: number) => number,
+): void {
   const rng = mulberry32(seedFrom(track.id));
   const size = Math.max(track.bounds.maxX - track.bounds.minX, track.bounds.maxZ - track.bounds.minZ);
   const center = track.center;
@@ -339,7 +450,7 @@ function addScenery(group: THREE.Group, track: TrackData, palette: Palette): voi
     if (Math.hypot(x - center.x, z - center.z) > size * 1.6) continue;
     if (!clearOfTrack(x, z)) continue;
     const h = 4 + rng() * 8;
-    const groundY = sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06;
+    const groundY = Math.max(sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06, terrainHeight(x, z));
     dummy.position.set(x, groundY + h * 0.25, z);
     dummy.rotation.set(0, rng() * Math.PI, 0);
     dummy.scale.set(1, h * 0.5, 1);
@@ -381,7 +492,7 @@ function addScenery(group: THREE.Group, track: TrackData, palette: Palette): voi
       if (Math.hypot(x - center.x, z - center.z) > size * 1.5) continue;
       if (!clearOfTrack(x, z)) continue;
       const h = 9 + rng() * 8;
-      const groundY = sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06;
+      const groundY = Math.max(sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06, terrainHeight(x, z));
       dummy.position.set(x, groundY + h * 0.5, z);
       dummy.rotation.set(0, rng() * Math.PI, 0);
       dummy.scale.set(h * 0.19, h, h * 0.19);
@@ -397,7 +508,7 @@ function addScenery(group: THREE.Group, track: TrackData, palette: Palette): voi
       if (Math.hypot(x - center.x, z - center.z) > size * 1.5) continue;
       if (!clearOfTrack(x, z)) continue;
       const h = 12 + rng() * 9;
-      const groundY = sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06;
+      const groundY = Math.max(sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06, terrainHeight(x, z));
       dummy.position.set(x, groundY + h * 0.32, z);
       dummy.rotation.set(0, rng() * Math.PI, 0);
       dummy.scale.set(0.5, h * 0.64, 0.5);
@@ -424,7 +535,9 @@ function addScenery(group: THREE.Group, track: TrackData, palette: Palette): voi
     const angle = (i / 12) * Math.PI * 2 + rng() * 0.2;
     const radius = size * (1.2 + rng() * 0.5);
     const h = 55 + rng() * 90;
-    dummy.position.set(center.x + Math.cos(angle) * radius, h / 2 - 8, center.z + Math.sin(angle) * radius);
+    const hx = center.x + Math.cos(angle) * radius;
+    const hz = center.z + Math.sin(angle) * radius;
+    dummy.position.set(hx, terrainHeight(hx, hz) + h / 2 - 8, hz);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(h * 1.7, h, h * 1.7);
     dummy.updateMatrix();
@@ -562,25 +675,12 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
     group.add(fill);
   }
 
-  // Ground.
+  // Ground: flat around the circuit, displaced into rolling hills farther out.
   const groundTex = palette === 'desert' ? createGravelTexture() : palette === 'urban' ? null : createGrassTexture();
-  if (groundTex) {
-    groundTex.repeat.set(palette === 'desert' ? 90 : 180, palette === 'desert' ? 90 : 180);
-    groundTex.anisotropy = 8;
-  }
-  const groundMat = new THREE.MeshStandardMaterial({
-    map: groundTex,
-    color: GROUND_COLORS[palette],
-    roughness: 0.98,
-    metalness: 0.01,
-  });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(5200, 5200), groundMat);
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.set(track.center.x, -0.06, track.center.z);
-  ground.receiveShadow = true;
-  group.add(ground);
+  const terrain = makeTerrainField(track, palette);
+  group.add(buildTerrainGround(track, palette, terrain, groundTex));
 
-  addScenery(group, track, palette);
+  addScenery(group, track, palette, (x, z) => terrain.heightAt(x, z));
   addGrandstands(group, track, makeCrowdTexture());
 
   const fogColor = wet ? (night ? '#07101a' : '#9eb3c2') : night ? '#050912' : palette === 'desert' ? '#c6b28d' : '#b9cedb';

@@ -30,6 +30,8 @@ export class CameraRig {
   private shake = 0;
   /** Smoothed look-into-the-corner offset, metres. */
   private steerLook = 0;
+  /** Smoothed camera bank into fast corners, radians. */
+  private roll = 0;
   private initialised = false;
 
   constructor(aspect: number) {
@@ -82,11 +84,13 @@ export class CameraRig {
       // Close and low: just behind the rear wing, at the height of the engine
       // cover. The old 7.4 m / 2.7 m perch made a 300 km/h straight look like
       // a drive in a road car.
+      // Low, just behind the rear wing, so wing angle and every yaw correction
+      // read large. The camera pulls in for a car close behind on the grid.
       const desired = new THREE.Vector3().copy(carPos);
-      desired.add(new THREE.Vector3(0, longCar ? 3.2 : 1.78, 0));
+      desired.add(new THREE.Vector3(0, longCar ? 3.2 : 1.68, 0));
       const back = longCar
         ? Math.min(9.8, Math.max(8.0, clearBehind - 3.2))
-        : Math.min(6.0, Math.max(4.6, clearBehind - 3.0));
+        : Math.min(5.8, Math.max(4.6, clearBehind - 2.9));
       desired.addScaledVector(forward, -back);
       const followRate = 8.2;
       // Smoothing alone leaves the camera trailing by speed / rate: at
@@ -96,7 +100,7 @@ export class CameraRig {
       this.pos.lerp(desired, 1 - Math.exp(-dt * followRate));
 
       const lookTarget = new THREE.Vector3().copy(carPos);
-      lookTarget.add(new THREE.Vector3(0, longCar ? 1.05 : 0.8, 0));
+      lookTarget.add(new THREE.Vector3(0, longCar ? 1.05 : 0.72, 0));
       lookTarget.addScaledVector(forward, longCar ? 15 : 12);
       // Aim part-way down the road instead of straight out of the nose. On a
       // straight this is the same line; into a corner it leads the turn and
@@ -153,7 +157,17 @@ export class CameraRig {
       this.camera.position.x += (Math.random() - 0.5) * jitter;
       this.camera.position.y += (Math.random() - 0.5) * jitter * 0.6;
     }
+    // A faint high-speed buzz and a bank into quick corners make the camera
+    // feel bolted to the car instead of gliding behind it.
+    const rush = this.mode === 'chase' ? Math.min(0.012, Math.max(0, Math.abs(speed) - 35) * 0.00035) : 0;
+    if (rush > 0.0001) {
+      this.camera.position.x += (Math.random() - 0.5) * rush;
+      this.camera.position.y += (Math.random() - 0.5) * rush;
+    }
     this.camera.lookAt(this.look);
+    const wantRoll = this.mode === 'tv' ? 0 : Math.max(-0.055, Math.min(0.055, yawRate * 0.085 + steerAngle * 0.16));
+    this.roll += (wantRoll - this.roll) * Math.min(1, dt * 6);
+    if (Math.abs(this.roll) > 0.0005) this.camera.rotateZ(this.roll);
     this.camera.updateProjectionMatrix();
   }
 

@@ -165,6 +165,70 @@ export function createGravelTexture(): CanvasTexture {
   return tex;
 }
 
+/** 2x2 twill carbon-fibre weave: colour and bump map for the carbon parts. */
+export function createCarbonWeaveTexture(): CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256);
+  ctx.fillStyle = '#0c0d10';
+  ctx.fillRect(0, 0, 256, 256);
+  const cell = 16;
+  for (let row = 0; row < 16; row++) {
+    for (let col = 0; col < 16; col++) {
+      const over = (col + row) % 4 < 2;
+      const x = col * cell;
+      const y = row * cell;
+      if (over) {
+        const grad = ctx.createLinearGradient(x, y, x + cell, y + cell);
+        grad.addColorStop(0, '#3a3e46');
+        grad.addColorStop(0.45, '#1c1f25');
+        grad.addColorStop(1, '#0f1115');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+        ctx.fillStyle = 'rgba(160,170,185,0.16)';
+        ctx.fillRect(x + 2, y + 3, cell - 4, 2);
+      } else {
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillRect(x + 1, y + 2, cell - 2, cell - 4);
+        ctx.fillStyle = 'rgba(120,130,145,0.12)';
+        ctx.fillRect(x + 4, y + 1, 2, cell - 2);
+      }
+    }
+  }
+  const tex = finishTexture(canvas);
+  tex.wrapS = RepeatWrapping;
+  tex.wrapT = RepeatWrapping;
+  tex.repeat.set(5, 5);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/** Fine rubber grain used as a bump map on tyre tread and sidewalls. */
+export function createRubberBumpTexture(): CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256);
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 16000; i++) {
+    const v = 70 + Math.floor(Math.random() * 116);
+    ctx.fillStyle = `rgba(${v},${v},${v},${0.25 + Math.random() * 0.5})`;
+    const s = 1 + Math.random() * 2.2;
+    ctx.fillRect(Math.random() * 256, Math.random() * 256, s, s * (1 + Math.random() * 2));
+  }
+  // Circumferential tread grooves.
+  ctx.strokeStyle = 'rgba(30,30,30,0.55)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 8; i++) {
+    ctx.beginPath();
+    ctx.moveTo(0, 16 + i * 32);
+    ctx.lineTo(256, 16 + i * 32);
+    ctx.stroke();
+  }
+  const tex = new CanvasTexture(canvas);
+  tex.wrapS = RepeatWrapping;
+  tex.wrapT = RepeatWrapping;
+  tex.repeat.set(3, 1.4);
+  tex.anisotropy = 4;
+  return tex;
+}
+
 /** Braking board / DRS signage texture. */
 export function createSignTexture(text: string, bg = '#ffffff', fg = '#0a0b0d'): CanvasTexture {
   const { canvas, ctx } = makeCanvas(256);

@@ -5,7 +5,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CAR_CLASSES, type CarConfig } from '../garage/carConfig';
 import { COMPOUNDS, type CompoundId } from '../physics/tyres';
-import { createNumberTexture, createSidewallTexture } from '../garage/liveryTextures';
+import { createCarbonWeaveTexture, createNumberTexture, createRubberBumpTexture, createSidewallTexture } from '../garage/liveryTextures';
 import { CLASS_CAR_MODELS, getClassCarModel, type ClassCarModel } from './carModels';
 
 export interface CarVisualState {
@@ -208,13 +208,19 @@ diffuseColor.rgb = livery;
 
 function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THREE.MeshStandardMaterial {
   const finish = finishParams(config.livery.finish);
-  const mat = new THREE.MeshStandardMaterial({
+  const gloss = config.livery.finish === 'gloss';
+  // Gloss paint gets a real clearcoat layer over the metallic base: a sharp
+  // sky highlight on the bodywork, not just one broad roughness response.
+  const mat = new THREE.MeshPhysicalMaterial({
     // The shader overrides this per-fragment; the base colour keeps the car
     // from flashing white if a driver/context rejects the custom livery shader.
     color: new THREE.Color(config.livery.primary),
     roughness: finish.roughness,
     metalness: finish.metalness,
     envMapIntensity: config.livery.finish === 'gloss' ? 1.3 : config.livery.finish === 'carbon' ? 0.7 : 0.12,
+    clearcoat: gloss ? 1 : config.livery.finish === 'carbon' ? 0.45 : 0.04,
+    clearcoatRoughness: gloss ? 0.055 : config.livery.finish === 'carbon' ? 0.22 : 0.65,
+    reflectivity: 0.65,
   });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCarInv = uniforms.uCarInv;
@@ -237,12 +243,51 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
       .replace('#include <common>', `#include <common>\n${LIVERY_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${LIVERY_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'apex-gp-livery-v6';
+  mat.customProgramCacheKey = () => 'apex-gp-livery-v7';
   return mat;
 }
 
 function solidMaterial(color: string, roughness = 0.4, metalness = 0.2): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness });
+}
+
+/** Woven carbon-fibre: twill colour/bump texture plus a resin clearcoat. */
+function carbonMaterial(): THREE.MeshStandardMaterial {
+  const cached = SHARED_MATERIALS.get('carbon');
+  if (cached) return cached;
+  const weave = createCarbonWeaveTexture();
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: '#cfd5df',
+    map: weave,
+    bumpMap: weave,
+    bumpScale: 0.045,
+    roughness: 0.36,
+    metalness: 0.58,
+    envMapIntensity: 0.9,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.18,
+  });
+  SHARED_MATERIALS.set('carbon', mat);
+  return mat;
+}
+
+/** Matte rubber with a fine grain bump: tread and sidewall read as rubber, not black plastic. */
+function rubberMaterial(): THREE.MeshStandardMaterial {
+  const cached = SHARED_MATERIALS.get('wheel');
+  if (cached) return cached;
+  const grain = createRubberBumpTexture();
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: '#111214',
+    roughness: 0.9,
+    metalness: 0,
+    bumpMap: grain,
+    bumpScale: 0.04,
+    envMapIntensity: 0.3,
+    clearcoat: 0.06,
+    clearcoatRoughness: 0.8,
+  });
+  SHARED_MATERIALS.set('wheel', mat);
+  return mat;
 }
 
 /** A paint-independent material, created once and used by every car on the grid. */
@@ -551,11 +596,11 @@ export class CarVisual {
       case 'secondary':
         return solidMaterial(this.config.livery.secondary, finish.roughness, finish.metalness);
       case 'carbon':
-        return sharedMaterial('carbon', '#14161a', 0.36, 0.58);
+        return carbonMaterial();
       case 'titanium':
         return sharedMaterial('titanium', '#5a5f66', 0.3, 0.85);
       case 'wheel':
-        return sharedMaterial('wheel', '#0b0c0e', 0.82, 0.05);
+        return rubberMaterial();
       case 'metal':
         return sharedMaterial('metal', '#565b63', 0.3, 0.9);
     }
@@ -1045,9 +1090,12 @@ export class CarVisual {
   /** Tyre sidewalls, compound rings and discs are shared by all four wheels. */
   private sidewallMaterial(): THREE.MeshStandardMaterial {
     if (this.sidewallMat) return this.sidewallMat;
+    const rubber = rubberMaterial();
     const mat = new THREE.MeshStandardMaterial({
       map: sidewallTexture(this.config.livery.compound),
-      roughness: 0.74,
+      bumpMap: rubber.bumpMap ?? null,
+      bumpScale: 0.025,
+      roughness: 0.78,
       metalness: 0.04,
       side: THREE.DoubleSide,
     });
@@ -1994,6 +2042,21 @@ export class CarVisual {
       const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.1, 1.6), accentMat);
       stripe.position.set(side * 0.88, 0.36, -0.5);
       root.add(stripe);
+      // Floor-edge fences and bargeboards channel air around the sidepod.
+      const fence = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.09, 1.45), carbonMat);
+      fence.position.set(side * 0.82, 0.2, 0.05);
+      root.add(fence);
+      const bargeboard = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.2, 0.38), carbonMat);
+      bargeboard.position.set(side * 0.72, 0.28, 0.72);
+      bargeboard.rotation.z = side * -0.18;
+      root.add(bargeboard);
+      // Cooling louvres along the top of each sidepod.
+      for (let k = 0; k < 5; k++) {
+        const louvre = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.018, 0.075), carbonMat);
+        louvre.position.set(side * 0.62, 0.61 - k * 0.008, -1.08 + k * 0.13);
+        louvre.rotation.x = -0.22;
+        root.add(louvre);
+      }
     }
 
     // Cockpit opening, rain light, exhaust.
@@ -2006,6 +2069,17 @@ export class CarVisual {
     );
     rainLight.position.set(0, 0.5, -2.62);
     root.add(rainLight);
+    // Twin exhaust outlets in the diffuser, open at the rear.
+    for (const side of [-1, 1]) {
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.043, 0.05, 0.24, 12, 1, true), metalMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(side * 0.09, 0.55, -2.56);
+      root.add(pipe);
+      const bore = new THREE.Mesh(new THREE.CircleGeometry(0.036, 12), solidMaterial('#040404', 0.95, 0));
+      bore.position.set(side * 0.09, 0.55, -2.682);
+      bore.rotation.y = Math.PI;
+      root.add(bore);
+    }
 
     // Halo: titanium ring and centre pillar.
     const haloCurve = new THREE.CatmullRomCurve3([
@@ -2023,6 +2097,11 @@ export class CarVisual {
     haloPillar.position.set(0, 0.96, 0.66);
     haloPillar.rotation.x = 0.55;
     root.add(haloPillar);
+    for (const side of [-1, 1]) {
+      const haloMount = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.075, 0.1), titaniumMat);
+      haloMount.position.set(side * 0.43, 0.865, 0.62);
+      root.add(haloMount);
+    }
     this.addHelmet(0, 0.94, 0.27);
 
     // Mirrors.
@@ -2067,6 +2146,12 @@ export class CarVisual {
       endplate.userData.side = side;
       frontWing.add(endplate);
       this.endplates.push(endplate);
+      for (let i = 0; i < 2; i++) {
+        const vane = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.018, 0.12), carbonMat);
+        vane.position.set(side * (frontSpan * 0.5 + 0.05), 0.2 + i * 0.06, -frontChord * 0.1 + i * 0.18);
+        vane.rotation.z = side * (0.32 + i * 0.16);
+        frontWing.add(vane);
+      }
     }
     const pylons = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.3, 0.32), carbonMat);
     pylons.position.set(0, 0.12, 2.18);
@@ -2126,7 +2211,25 @@ export class CarVisual {
       rimGeo.rotateZ(Math.PI / 2);
       const rim = new THREE.Mesh(rimGeo, metalMat);
       spin.add(rim);
+      const nutGeo = sharedGeometry(`f1-centre-nut-${width}`, () => {
+        const geo = new THREE.CylinderGeometry(0.055, 0.072, 0.05, 10);
+        geo.rotateZ(Math.PI / 2);
+        return geo;
+      });
+      const nut = new THREE.Mesh(nutGeo, metalMat);
+      nut.position.x = Math.sign(x) * (width / 2 + 0.022);
+      spin.add(nut);
       if (!this.lowDetail) {
+        const duct = new THREE.Mesh(
+          sharedGeometry('f1-brake-duct', () => {
+            const geo = new THREE.CylinderGeometry(0.19, 0.19, 0.025, 16);
+            geo.rotateZ(Math.PI / 2);
+            return geo;
+          }),
+          carbonMat,
+        );
+        duct.position.x = -Math.sign(x) * (width / 2 + 0.012);
+        spin.add(duct);
         const sidewallMat = new THREE.MeshStandardMaterial({
           map: sidewallTexture(this.config.livery.compound),
           roughness: 0.7,
@@ -2160,12 +2263,20 @@ export class CarVisual {
 
       this.wheels.push({ pivot: steer, spin, front, axis: 'x', radius: 0.36 });
 
-      // Suspension wishbones.
+      // Suspension wishbones and the pushrod up to the chassis.
       for (const dz of [-0.35, 0.32]) {
         const inner = new THREE.Vector3(x * 0.35, 0.24, z + dz * 0.6);
         const outer = new THREE.Vector3(x, 0.36, z + dz * 0.45);
         root.add(tubeBetween(inner, outer, 0.016, carbonMat));
       }
+      root.add(
+        tubeBetween(
+          new THREE.Vector3(x, 0.45, z + (front ? 0.1 : -0.1)),
+          new THREE.Vector3(x * 0.34, 0.64, z),
+          0.015,
+          carbonMat,
+        ),
+      );
     }
 
     // Front camera pods.
@@ -2180,6 +2291,22 @@ export class CarVisual {
     diffuser.position.set(0, 0.16, -2.3);
     diffuser.rotation.x = -0.28;
     root.add(diffuser);
+
+    // Floor and wing fasteners: the small hardware that makes the shell read as
+    // engineered metal instead of a smooth toy.
+    const boltGeo = sharedGeometry('f1-floor-bolt', () => new THREE.CylinderGeometry(0.016, 0.019, 0.014, 6));
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 7; k++) {
+        const bolt = new THREE.Mesh(boltGeo, metalMat);
+        bolt.position.set(side * 0.77, 0.172, 1.52 - k * 0.62);
+        root.add(bolt);
+      }
+      for (let k = 0; k < 2; k++) {
+        const bolt = new THREE.Mesh(boltGeo, metalMat);
+        bolt.position.set(side * (frontSpan * 0.5), 0.31, 2.38 + k * 0.16);
+        root.add(bolt);
+      }
+    }
 
     // Number plate on the engine cover side (canvas texture added later).
     this.modelScale = 1;

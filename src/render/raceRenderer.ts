@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import type { GhostSample } from '../account/records';
 import type { CarConfig } from '../garage/carConfig';
 import type { PartyCarFrame } from '../net/party';
@@ -9,7 +13,53 @@ import type { TrackData } from '../tracks/types';
 import { CameraRig, type CameraMode } from './cameraRig';
 import { CarVisual } from './carVisual';
 import { buildEnvironment } from './environment';
+import { SparkSystem } from './sparks';
 import { buildRacingLineMesh, buildTrackGroup } from './trackMesh';
+
+/**
+ * Speed-driven radial motion blur: taps run from the vanishing point out
+ * toward the screen edge, so the road streaks past at 300 km/h while the
+ * centre stays readable. Strength is zero at low speed.
+ */
+const SpeedBlurShader = {
+  name: 'SpeedBlurShader',
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uCenter: { value: new THREE.Vector2(0.5, 0.5) },
+    uStrength: { value: 0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uCenter;
+    uniform float uStrength;
+    varying vec2 vUv;
+    void main() {
+      vec2 dir = vUv - uCenter;
+      if (uStrength < 0.0005) {
+        gl_FragColor = texture2D(tDiffuse, vUv);
+        return;
+      }
+      float reach = 0.28 + min(0.72, length(dir) * 0.85);
+      vec2 stepv = dir * uStrength * reach;
+      vec4 sum = texture2D(tDiffuse, vUv) * 0.2;
+      float total = 0.2;
+      for (int i = 1; i < 7; i++) {
+        float t = float(i) / 6.0 - 0.5;
+        float w = 1.0 - abs(t) * 0.75;
+        sum += texture2D(tDiffuse, vUv + stepv * t) * w;
+        total += w;
+      }
+      gl_FragColor = sum / total;
+    }
+  `,
+};
 
 interface GhostFrame {
   pos: THREE.Vector3;
@@ -49,6 +99,9 @@ export class RaceRenderer {
   private qualityTimer = 0;
   private qualityLow = false;
   private qualityWarmup = 3.5;
+  private readonly composer: EffectComposer;
+  private readonly blurPass: ShaderPass;
+  private readonly sparks = new SparkSystem();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -116,6 +169,7 @@ export class RaceRenderer {
     this.asphalt = trackData.asphalt ?? null;
     this.dryLine = trackData.dryLine ?? null;
     this.scene.add(this.trackGroup);
+    this.scene.add(this.sparks.object);
 
     this.rig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
 
@@ -136,6 +190,19 @@ export class RaceRenderer {
 
     this.racingLineMode = 'corners';
     this.refreshRacingLine();
+
+    // Post-processing chain: scene -> speed blur -> tone mapping and sRGB.
+    // MSAA lives on the composer target so the antialiased edges survive the pass.
+    const composerTarget = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      samples: coarsePointer ? 0 : 4,
+    });
+    this.composer = new EffectComposer(this.renderer, composerTarget);
+    this.composer.addPass(new RenderPass(this.scene, this.rig.camera));
+    this.blurPass = new ShaderPass(SpeedBlurShader);
+    this.composer.addPass(this.blurPass);
+    this.composer.addPass(new OutputPass());
+
     // Size the drawing buffer now: without this the canvas rendered at three.js's
     // default 300x150 and was upscaled to the window, which is why the picture
     // stayed soft until a resize event (full screen and back) fixed it.
@@ -230,7 +297,10 @@ export class RaceRenderer {
     for (let i = 0; i < cars.length && i < this.visuals.length; i++) {
       this.syncCar(i, cars[i], dt);
     }
+    this.sparks.update(dt, cars, playerIndex);
     const player = cars[playerIndex];
+    const playerKmh = player ? Math.abs(player.speedKmh) : 0;
+    this.blurPass.uniforms.uStrength.value = THREE.MathUtils.smoothstep(playerKmh, 65, 300) * 0.044;
     if (player) {
       // At 40 km/h a 42 m look-ahead points most of the way around a hairpin
       // and shoves the car to the edge of the frame. Shorten it with speed.
@@ -423,15 +493,36 @@ export class RaceRenderer {
     if (avg > 0.026 && !this.qualityLow) {
       this.qualityLow = true;
       this.renderer.setPixelRatio(1);
+      this.syncComposerSize();
     } else if (avg < 0.019 && this.qualityLow) {
       this.qualityLow = false;
       this.renderer.setPixelRatio(native);
+      this.syncComposerSize();
     }
+  }
+
+  /** Keep the composer targets in step with the renderer's CSS size and pixel ratio. */
+  private syncComposerSize(): void {
+    const size = this.renderer.getSize(new THREE.Vector2());
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(size.x, size.y);
   }
 
   render(): void {
     if (this.disposed) return;
-    this.renderer.render(this.scene, this.rig.camera);
+    // Put the blur focus where the road disappears, not always at screen centre.
+    const camera = this.rig.camera;
+    const focus = new THREE.Vector3(0, 0, -1)
+      .applyQuaternion(camera.quaternion)
+      .multiplyScalar(260)
+      .add(camera.position)
+      .project(camera);
+    const center = this.blurPass.uniforms.uCenter.value as THREE.Vector2;
+    center.set(
+      THREE.MathUtils.clamp(focus.x * 0.5 + 0.5, 0.12, 0.88),
+      THREE.MathUtils.clamp(focus.y * 0.5 + 0.5, 0.12, 0.88),
+    );
+    this.composer.render();
   }
 
   cycleCamera(): CameraMode {
@@ -582,11 +673,14 @@ export class RaceRenderer {
     const h = Math.max(1, window.innerHeight);
     this.renderer.setSize(w, h, false);
     this.rig.resize(w / h);
+    this.syncComposerSize();
   }
 
   dispose(): void {
     this.disposed = true;
     this.removeGhost();
+    this.sparks.dispose();
+    this.composer.dispose();
     for (const visual of this.remoteVisuals.values()) this.scene.remove(visual.group);
     this.remoteVisuals.clear();
     this.renderer.dispose();
