@@ -370,7 +370,7 @@ export class GarageUI {
     for (const chip of this.patternChips) {
       let bg = '';
       if (chip.value === 'classic') {
-        bg = `linear-gradient(90deg, ${l.primary} 0 24%, ${l.secondary} 24% 38%, ${l.accent} 38% 42%, ${l.primary} 42% 58%, ${l.accent} 58% 62%, ${l.secondary} 62% 76%, ${l.primary} 76%)`;
+        bg = `linear-gradient(90deg, ${l.primary} 0 38%, ${l.secondary} 38% 44%, ${l.accent} 44% 46%, ${l.primary} 46% 54%, ${l.accent} 54% 56%, ${l.secondary} 56% 62%, ${l.primary} 62%)`;
       } else if (chip.value === 'fade') {
         bg = `linear-gradient(90deg, ${l.primary}, ${l.secondary} 62%, ${l.accent})`;
       } else if (chip.value === 'chevron') {

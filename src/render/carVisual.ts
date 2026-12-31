@@ -128,11 +128,13 @@ vec3 ln = normalize(vLiveryNrm);
 float side = clamp(abs(ln.x) / max(0.15, abs(ln.x) + abs(ln.y)), 0.0, 1.0);
 vec3 livery = uPrimary;
 if (uPattern < 0.5) {
-  // Classic stripes: twin secondary stripes with an accent pinstripe. They
-  // run along the deck and continue as a band along both flanks, so the
-  // pattern reads from the front, the side and the top.
-  float topStripe = smoothstep(0.12, 0.16, px) * (1.0 - smoothstep(0.28, 0.32, px));
-  float topLine = smoothstep(0.33, 0.345, px) * (1.0 - smoothstep(0.365, 0.38, px));
+  // Classic stripes: narrow twin secondary stripes with an accent pinstripe
+  // on the inside edge. They run along the deck and continue as a band along
+  // both flanks, so the pattern reads from the front, the side and the top.
+  // The deck stripes stay close to the centre line: wide enough to read from
+  // the chase camera, narrow enough to leave the base colour on the shoulders.
+  float topStripe = smoothstep(0.13, 0.155, px) * (1.0 - smoothstep(0.235, 0.26, px));
+  float topLine = smoothstep(0.09, 0.103, px) * (1.0 - smoothstep(0.117, 0.13, px));
   float sideStripe = smoothstep(0.42, 0.46, py) * (1.0 - smoothstep(0.60, 0.64, py));
   float sideLine = smoothstep(0.655, 0.67, py) * (1.0 - smoothstep(0.695, 0.71, py));
   livery = mix(livery, uSecondary, mix(topStripe, sideStripe, side) * 0.96);
@@ -210,7 +212,7 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
       .replace('#include <common>', `#include <common>\n${LIVERY_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${LIVERY_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'apex-gp-livery-v8';
+  mat.customProgramCacheKey = () => 'apex-gp-livery-v9';
   return mat;
 }
 

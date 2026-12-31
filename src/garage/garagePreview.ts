@@ -87,7 +87,9 @@ export class GaragePreview {
     this.scene.add(rim);
     this.scene.add(rim.target);
 
-    const front = new THREE.PointLight('#e10600', 35, 18, 2);
+    // Neutral front fill. A red lamp here bounced off the clearcoat carbon
+    // wing endplates and made them glow red on the turntable.
+    const front = new THREE.PointLight('#e9eef8', 20, 18, 2);
     front.position.set(0, 1.2, 6.5);
     this.scene.add(front);
 
