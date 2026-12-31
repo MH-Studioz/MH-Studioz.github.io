@@ -1,12 +1,11 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CAR_CLASSES, type CarConfig } from '../garage/carConfig';
 import { COMPOUNDS, type CompoundId } from '../physics/tyres';
 import { createCarbonWeaveTexture, createNumberTexture, createRubberBumpTexture, createSidewallTexture } from '../garage/liveryTextures';
-import { CLASS_CAR_MODELS, getClassCarModel, type ClassCarModel } from './carModels';
+import { CAR_KEYWORD_SPECS } from './carKeywords';
+import { forgeCar, type ForgeContext } from './carForge';
 
 export interface CarVisualState {
   speed: number;
@@ -56,7 +55,6 @@ interface LiveryUniforms {
 const CAR_LENGTH = 5.6;
 const DRIVER_NUMBER_ON_NOSE = true;
 
-let templatePromise: Promise<THREE.Group | null> | null = null;
 const SIDEWALL_CACHE = new Map<CompoundId, THREE.CanvasTexture>();
 
 /**
@@ -84,35 +82,6 @@ function sidewallTexture(compound: CompoundId): THREE.CanvasTexture {
   const tex = createSidewallTexture(compound, COMPOUNDS[compound].color);
   SIDEWALL_CACHE.set(compound, tex);
   return tex;
-}
-
-/** Loads the optional high-detail 2026 car; the procedural car is used on failure. */
-export function loadCarTemplate(): Promise<THREE.Group | null> {
-  if (templatePromise) return templatePromise;
-  templatePromise = new Promise((resolve) => {
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    loader.load(
-      '../../assets/models/car.glb',
-      (gltf) => {
-        gltf.scene.traverse((o) => {
-          if ((o as THREE.Mesh).isMesh) {
-            const mesh = o as THREE.Mesh;
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            mesh.frustumCulled = true;
-          }
-        });
-        resolve(gltf.scene);
-      },
-      undefined,
-      (err) => {
-        console.warn('[car] car.glb unavailable, using procedural car.', err);
-        resolve(null);
-      },
-    );
-  });
-  return templatePromise;
 }
 
 function finishParams(finish: CarConfig['livery']['finish']): { roughness: number; metalness: number } {
@@ -457,7 +426,7 @@ function tubeBetween(a: THREE.Vector3, b: THREE.Vector3, radius: number, materia
   return mesh;
 }
 
-/** One open-wheel car: either the fetched 2026 GLB or the procedural car. */
+/** A car of any class, forged in code from its keyword blueprint. */
 export class CarVisual {
   readonly group = new THREE.Group();
   readonly config: CarConfig;
@@ -497,18 +466,7 @@ export class CarVisual {
     this.config = config;
     this.lowDetail = lowDetail;
     this.uniforms = createLiveryUniforms(config);
-    const modelSpec = CLASS_CAR_MODELS[config.carClass];
-    const classModel = modelSpec ? getClassCarModel(config.carClass) : null;
-    if (classModel && modelSpec) {
-      try {
-        this.buildFromModel(classModel, modelSpec);
-      } catch (err) {
-        console.warn('[car] class model setup failed, falling back to procedural.', err);
-        this.buildFromBuilder(template);
-      }
-    } else {
-      this.buildFromBuilder(template);
-    }
+    this.buildFromKeywords();
     this.mergeStaticBody();
     this.group.updateMatrixWorld(true);
     this.addNumberDecals();
@@ -519,6 +477,38 @@ export class CarVisual {
     if (radii.length) {
       this.spinRadius = radii.reduce((sum, radius) => sum + radius, 0) / radii.length;
     }
+  }
+
+  /** Every class is forged in code from its keyword blueprint. */
+  private buildFromKeywords(): void {
+    const spec = CAR_KEYWORD_SPECS[this.config.carClass];
+    this.usingGlb = false;
+    this.usingModel = false;
+    this.modelScale = 1;
+    this.mergeAfterBuild = true;
+    const ctx: ForgeContext = {
+      body: this.getMaterial('body') as THREE.MeshStandardMaterial,
+      accent: this.getMaterial('accent') as THREE.MeshStandardMaterial,
+      secondary: this.getMaterial('secondary') as THREE.MeshStandardMaterial,
+      carbon: this.getMaterial('carbon') as THREE.MeshStandardMaterial,
+      titanium: this.getMaterial('titanium') as THREE.MeshStandardMaterial,
+      metal: this.getMaterial('metal') as THREE.MeshStandardMaterial,
+      wheel: this.getMaterial('wheel') as THREE.MeshStandardMaterial,
+      dark: sharedMaterial('forge-dark', '#07090c', 0.9, 0.05),
+      glass: (key, color, roughness, metalness, opacity, env = 1) =>
+        glassMaterial(`forge-${key}`, color, roughness, metalness, opacity, env),
+      light: (kind) => this.lightMaterial(kind),
+      addWheel: (parent, front, x, z, width, radius, style = 'road') =>
+        this.addWheelRig(parent, front, x, z, width, radius, style),
+      addHelmet: (x, y, z) => this.addHelmet(x, y, z),
+    };
+    const result = forgeCar(spec, ctx);
+    this.modelRoot = result.root;
+    this.group.add(result.root);
+    if (result.frontWing) this.frontWingNode = result.frontWing;
+    if (result.rearWing) this.rearWingNode = result.rearWing;
+    if (result.drsFlap) this.drsFlap = result.drsFlap;
+    for (const plate of result.endplates) this.endplates.push(plate);
   }
 
   /** Procedural geometry for the classes that have no uploaded scan. */
@@ -707,7 +697,7 @@ export class CarVisual {
    * a corner is the only reliable signal. Everything left over goes through
    * mergeStaticBody, which shares one merged shape set across the whole grid.
    */
-  private buildFromModel(model: THREE.Group, spec: ClassCarModel): void {
+  private buildFromModel(model: THREE.Group, spec: { yaw: number; glass?: { yMin: number; yMax: number; zMin: number; zMax: number; flat?: number } }): void {
     this.usingGlb = true;
     this.usingModel = true;
     // Normalisation goes on the inner scene, never on the holder: mergeStaticBody
@@ -1017,6 +1007,7 @@ export class CarVisual {
     z: number,
     width: number,
     radius: number,
+    style: 'road' | 'open' | 'kart' = 'road',
   ): void {
     const tireMat = this.getMaterial('wheel');
     const metalMat = this.getMaterial('metal');
@@ -1027,26 +1018,60 @@ export class CarVisual {
     root.add(steer);
     const spin = new THREE.Group();
     steer.add(spin);
-    const wheelKey = `${front ? 'f' : 'r'}-${radius.toFixed(3)}-${width.toFixed(3)}`;
+    const side = x < 0 ? -1 : 1;
+    const wheelKey = `${style}-${front ? 'f' : 'r'}-${radius.toFixed(3)}-${width.toFixed(3)}`;
     const tireGeo = sharedGeometry(`tire-${wheelKey}`, () => {
       const geo = new THREE.CylinderGeometry(radius, radius, width, 28, 1, false);
       geo.rotateZ(Math.PI / 2);
       return geo;
     });
     spin.add(new THREE.Mesh(tireGeo, tireMat));
+    const rimSize = style === 'open' ? 0.66 : style === 'kart' ? 0.7 : 0.62;
     const rimGeo = sharedGeometry(`rim-${wheelKey}`, () => {
-      const geo = new THREE.CylinderGeometry(radius * 0.62, radius * 0.62, width + 0.008, 20);
+      const geo = new THREE.CylinderGeometry(radius * rimSize, radius * rimSize, width + 0.008, 20);
       geo.rotateZ(Math.PI / 2);
       return geo;
     });
     spin.add(new THREE.Mesh(rimGeo, metalMat));
+    if (style === 'road' && !this.lowDetail) {
+      // Dark spoke recess on the road rim so it reads as a wheel, not a hubcap.
+      const recessGeo = sharedGeometry(`rim-recess-${wheelKey}`, () => {
+        const geo = new THREE.CylinderGeometry(radius * 0.5, radius * 0.5, 0.012, 20);
+        geo.rotateZ(Math.PI / 2);
+        return geo;
+      });
+      for (const facing of [-1, 1]) {
+        const recess = new THREE.Mesh(recessGeo, this.getMaterial('carbon'));
+        recess.position.x = facing * (width / 2 + 0.005);
+        spin.add(recess);
+      }
+    }
+    if (style === 'open') {
+      // Centre-lock nut on the outboard face and a carbon brake duct inboard.
+      const nutGeo = sharedGeometry(`centre-nut-${wheelKey}`, () => {
+        const geo = new THREE.CylinderGeometry(radius * 0.15, radius * 0.19, 0.05, 10);
+        geo.rotateZ(Math.PI / 2);
+        return geo;
+      });
+      const nut = new THREE.Mesh(nutGeo, metalMat);
+      nut.position.x = side * (width / 2 + 0.024);
+      spin.add(nut);
+      const ductGeo = sharedGeometry(`brake-duct-${wheelKey}`, () => {
+        const geo = new THREE.CylinderGeometry(radius * 0.52, radius * 0.52, 0.026, 16);
+        geo.rotateZ(Math.PI / 2);
+        return geo;
+      });
+      const duct = new THREE.Mesh(ductGeo, this.getMaterial('carbon'));
+      duct.position.x = -side * (width / 2 + 0.012);
+      spin.add(duct);
+    }
     if (!this.lowDetail) {
       const sidewallMat = this.sidewallMaterial();
       const wallGeo = sharedGeometry(`wall-${wheelKey}`, () => new THREE.CircleGeometry(radius * 0.92, 32));
-      for (const side of [-1, 1]) {
+      for (const facing of [-1, 1]) {
         const wall = new THREE.Mesh(wallGeo, sidewallMat);
-        wall.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-        wall.position.x = side * (width / 2 + 0.002);
+        wall.rotation.y = facing > 0 ? Math.PI / 2 : -Math.PI / 2;
+        wall.position.x = facing * (width / 2 + 0.002);
         spin.add(wall);
       }
       const brakeMat = this.brakeDiscMaterial();
@@ -1057,9 +1082,11 @@ export class CarVisual {
       });
       const disc = new THREE.Mesh(discGeo, brakeMat);
       steer.add(disc);
-      const caliper = new THREE.Mesh(sharedGeometry('caliper', () => new THREE.BoxGeometry(0.1, 0.12, 0.18)), secondaryMat);
-      caliper.position.set(front ? 0.12 : -0.12, 0.12, 0);
-      steer.add(caliper);
+      if (style !== 'kart') {
+        const caliper = new THREE.Mesh(sharedGeometry('caliper', () => new THREE.BoxGeometry(0.1, 0.12, 0.18)), secondaryMat);
+        caliper.position.set(front ? 0.12 : -0.12, 0.12, 0);
+        steer.add(caliper);
+      }
     }
     this.wheels.push({ pivot: steer, spin, front, axis: 'x', radius });
   }
@@ -2403,37 +2430,54 @@ export class CarVisual {
     const noseTex = createNumberTexture(this.config.livery.number, this.config.livery.accent, null);
     const tagTex = createNumberTexture(this.config.livery.number, this.config.livery.accent, this.config.livery.tag);
 
+    const ray = new THREE.Raycaster();
+    const origin = new THREE.Vector3();
+
+    const surfaceY = (x: number, z: number, fallback: number): number => {
+      origin.set(x, bounds.max.y + 4, z);
+      ray.set(origin, new THREE.Vector3(0, -1, 0));
+      ray.far = 12;
+      const hits = ray.intersectObject(this.modelRoot as THREE.Object3D, true);
+      return hits.length ? hits[0].point.y : fallback;
+    };
+
     if (category === 'gt' || category === 'prototype') {
-      const roof = this.createDecal(tagTex, 0.78, 0.78);
-      roof.position.set(0, bounds.max.y + 0.018, -0.36);
+      // Roof roundel, plus one door roundel per flank. The door decal is
+      // raycast sideways at a few heights and takes the widest hit, so it sits
+      // on the real body flank of every closed-wheel blueprint.
+      const roofY = surfaceY(0, -0.24, bounds.max.y);
+      const roof = this.createDecal(tagTex, 0.58, 0.58);
+      roof.position.set(0, roofY + 0.018, -0.24);
       roof.rotation.x = -Math.PI / 2;
       this.group.add(roof);
       for (const side of [-1, 1]) {
+        let bestX = 0;
+        let bestY = bounds.min.y + height * 0.34;
+        for (const fraction of [0.26, 0.32, 0.4]) {
+          const y = bounds.min.y + height * fraction;
+          origin.set(side * 8, y, 0.08);
+          ray.set(origin, new THREE.Vector3(-side, 0, 0));
+          ray.far = 16;
+          const hits = ray.intersectObject(this.modelRoot as THREE.Object3D, true);
+          if (hits.length && Math.abs(hits[0].point.x) > bestX) {
+            bestX = Math.abs(hits[0].point.x);
+            bestY = y;
+          }
+        }
         const door = this.createDecal(noseTex, 0.46, 0.46);
-        door.position.set(side * 0.905, bounds.min.y + height * 0.56, 0.08);
+        door.position.set(side * (bestX > 0.1 ? bestX + 0.012 : bounds.max.x * 0.92), bestY, 0.08);
         door.rotation.y = side * Math.PI / 2;
         this.group.add(door);
       }
       return;
     }
     if (category === 'kart') {
-      const nose = this.createDecal(tagTex, 0.34, 0.34);
-      nose.position.set(0, 0.375, 0.88);
-      nose.rotation.x = -Math.PI / 2 + 0.08;
+      const nose = this.createDecal(tagTex, 0.3, 0.3);
+      nose.position.set(0, 0.365, 1.108);
+      nose.rotation.x = -0.18;
       this.group.add(nose);
       return;
     }
-
-    const ray = new THREE.Raycaster();
-    const origin = new THREE.Vector3();
-
-    const surfaceY = (z: number, fallback: number): number => {
-      origin.set(0, bounds.max.y + 4, z);
-      ray.set(origin, new THREE.Vector3(0, -1, 0));
-      ray.far = 12;
-      const hits = ray.intersectObject(this.modelRoot as THREE.Object3D, true);
-      return hits.length ? hits[0].point.y : fallback;
-    };
 
     const noseZ = bounds.max.z - 0.95;
     const engineZ = bounds.min.z + 1.55;
@@ -2441,19 +2485,27 @@ export class CarVisual {
 
     if (DRIVER_NUMBER_ON_NOSE) {
       const nose = this.createDecal(noseTex, 0.62, 0.62);
-      nose.position.set(0, surfaceY(noseZ, bounds.min.y + height * 0.45) + 0.012, noseZ);
+      nose.position.set(0, surfaceY(0, noseZ, bounds.min.y + height * 0.45) + 0.012, noseZ);
       nose.rotation.x = -Math.PI / 2 + 0.035;
       this.group.add(nose);
     }
     const engine = this.createDecal(engineTex, 0.7, 0.7);
-    engine.position.set(0, surfaceY(engineZ, bounds.min.y + height * 0.8) + 0.014, engineZ);
+    engine.position.set(0, surfaceY(0, engineZ, bounds.min.y + height * 0.8) + 0.014, engineZ);
     engine.rotation.x = -Math.PI / 2 + 0.02;
     this.group.add(engine);
 
-    // Tag repeated on both rear-wing endplates, readable from the side.
+    // Tag repeated on both rear-wing endplates, readable from the side. The
+    // fore-aft and vertical centre come from the wing bounds, so it suits any
+    // wing span the keyword blueprint asks for.
+    const wingBox = this.rearWingNode ? new THREE.Box3().setFromObject(this.rearWingNode) : null;
     for (const side of [-1, 1]) {
-      const decal = this.createDecal(tagTex, 0.4, 0.4);
-      decal.position.set(side * 0.56, bounds.min.y + height * 0.74, bounds.min.z + 0.55);
+      const decal = this.createDecal(tagTex, 0.36, 0.36);
+      if (wingBox) {
+        const maxX = Math.max(Math.abs(wingBox.min.x), Math.abs(wingBox.max.x));
+        decal.position.set(side * (maxX + 0.014), (wingBox.min.y + wingBox.max.y) / 2, (wingBox.min.z + wingBox.max.z) / 2);
+      } else {
+        decal.position.set(side * 0.56, bounds.min.y + height * 0.74, bounds.min.z + 0.55);
+      }
       decal.rotation.y = side * Math.PI / 2;
       this.group.add(decal);
     }

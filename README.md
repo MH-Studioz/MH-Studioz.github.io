@@ -194,7 +194,7 @@ games/
   deep-atlas/   DEEP ATLAS page, its atlas data and source
   trace/        TRACE page, source, data/circuits.json and data/podiums.json
 scripts/        gen-trace-circuits.mjs (rebuilds the TRACE dataset)
-public/        circuits, car model, audio, share images, the one-file BLIND RUN game and 404.html (old-link forwarder)
+public/        circuits, audio, share images, the one-file BLIND RUN game and 404.html (old-link forwarder)
 ```
 
 ## Privacy
@@ -204,10 +204,9 @@ There are no accounts, no analytics and no server. Names, settings, streaks, bes
 ## Credits
 
 - Circuit outlines: [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits), MIT, © 2019–2025 Tomislav Bacinger.
-- Car model: [“F1 2026 concept (polygon model)”](https://sketchfab.com/3d-models/f1-2026-concept-polygon-model-ea3bde709b1e4dc9b0ec8557d106ed42) by [Qvist_designs](https://sketchfab.com/Qvist_designs), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), sourced via [BadCodesGG/interactive-f1](https://github.com/BadCodesGG/interactive-f1).
 - Engine loop: OpenGameArt, CC0.
 - TRACE circuit outlines reuse the repository's GPS circuit data, plus hand-traced schematics for ovals, street courses and road courses the GeoJSON does not carry. Podium results are derived from Wikipedia's Formula One race classifications (CC BY-SA 4.0).
-- Everything else, including the procedural fallback car, the tyre-screech audio, the DEEP ATLAS place database, the BLIND RUN procedural mountains and skier renderer, and the TRACE outlines, was created for these projects.
+- Everything else, including the keyword-forged car models (`src/render/carKeywords.ts` and `src/render/carForge.ts`), the tyre-screech audio, the DEEP ATLAS place database, the BLIND RUN procedural mountains and skier renderer, and the TRACE outlines, was created for these projects.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution.
 

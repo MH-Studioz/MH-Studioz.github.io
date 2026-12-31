@@ -29,14 +29,9 @@ Included as `public/assets/tracks/osm-circuits.json`. The derived database is ma
 - **cannon-es** — https://github.com/pmndrs/cannon-es — MIT licence. TypeScript port of the Bullet vehicle used as the reference for the port above.
 - **TORCS / Speed Dreams** — https://www.speed-dreams.net/ — GPL-2.0. The per-wheel slip model in `src/physics/vehicle.ts` follows the approach of the `simuv2` tyre model (separate slip ratio and slip angle, combined into one friction demand), and the track representation in `src/tracks/arcChain.ts` follows the segment (straight / constant-radius arc) model those simulators use for circuits. No source code from either project is copied; the algorithms are reimplemented in TypeScript.
 
-## Car model
+## Car models
 
-- **Title:** F1 2026 concept (polygon model)
-- **Author:** Qvist_designs — https://sketchfab.com/Qvist_designs
-- **Source:** https://sketchfab.com/3d-models/f1-2026-concept-polygon-model-ea3bde709b1e4dc9b0ec8557d106ed42 (distributed via https://github.com/BadCodesGG/interactive-f1)
-- **License:** Creative Commons Attribution 4.0 International (CC BY 4.0) — https://creativecommons.org/licenses/by/4.0/
-
-The model is included as `public/assets/models/car.glb` and has not been modified beyond runtime materials.
+All ten car models are generated in code by `src/render/carKeywords.ts` and `src/render/carForge.ts` from keyword blueprints. GP 2026 bundles no third-party 3D car models.
 
 ## Engine loop
 

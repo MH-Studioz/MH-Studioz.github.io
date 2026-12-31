@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { CarConfig } from './carConfig';
 import { CarVisual } from '../render/carVisual';
-import { CLASS_CAR_MODELS, ensureClassCarModel, getClassCarModel } from '../render/carModels';
 
 export class GaragePreview {
   private canvas: HTMLCanvasElement;
@@ -139,14 +138,6 @@ export class GaragePreview {
     if (this.car) {
       this.scene.remove(this.car.group);
       this.car = null;
-    }
-    // A class with its own scan starts on the procedural shell for a moment and
-    // swaps over as soon as the download lands, so the stage is never blank.
-    const carClass = this.config.carClass;
-    if (CLASS_CAR_MODELS[carClass] && !getClassCarModel(carClass)) {
-      void ensureClassCarModel(carClass).then(() => {
-        if (this.config.carClass === carClass) this.rebuild();
-      });
     }
     this.car = new CarVisual(this.config, this.template);
     this.car.group.traverse((o) => {

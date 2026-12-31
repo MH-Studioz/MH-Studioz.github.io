@@ -19,11 +19,11 @@ import type { TrackData, TrackSample } from '../tracks/types';
 /** Peak lateral slip the tyres make force at, radians (~6.6 deg). */
 export const PLANAR_PEAK_SLIP = 0.115;
 /** How fast force falls past the peak; 0.42 keeps ~60% at 4x peak slip. */
-const FALLOFF = 0.42;
+const FALLOFF = 0.3;
 /** Yaw damping from the carcass and aero, 1/s. */
-const YAW_DAMPING = 0.75;
+const YAW_DAMPING = 0.95;
 /** The car may never rotate faster than this multiple of the grip-limited yaw. */
-const YAW_CEILING = 2.0;
+const YAW_CEILING = 1.6;
 
 /** Peak-then-falloff normalised lateral force. Sign follows the slip angle. */
 export function planarTyreCurve(slipAngle: number): number {
@@ -169,8 +169,11 @@ export function stepPlanarAxles(input: PlanarAxleInput, dt: number): PlanarAxleO
 
   const slipAngle = Math.atan2(input.vLat, v);
   // Stability assist pulls the nose back towards the direction of travel.
-  if (Math.abs(slipAngle) > PLANAR_PEAK_SLIP) {
-    yawRate += Math.sign(slipAngle) * (Math.abs(slipAngle) - PLANAR_PEAK_SLIP) * input.stability * 3.1 * dt;
+  // It starts just below peak slip so a slide is caught before the rear lets
+  // go, and scales with the assist strength (0 = none).
+  const assistStart = PLANAR_PEAK_SLIP * 0.7;
+  if (Math.abs(slipAngle) > assistStart) {
+    yawRate += Math.sign(slipAngle) * (Math.abs(slipAngle) - assistStart) * input.stability * 4.4 * dt;
   }
 
   // Hard ceiling: even with no assists the car cannot spin faster than the

@@ -1216,7 +1216,7 @@ export class RaceCar {
       // lateral-preserving share as cornering demand grows, so TCS keeps a
       // corner exit tidy without strangling straight-line drive. Full keeps
       // ~71% lateral in a corner, medium ~63%.
-      const cornerShare = this.assists.tractionControl === 'full' ? 0.68 : 0.78;
+      const cornerShare = this.assists.tractionControl === 'full' ? 0.6 : 0.7;
       const straightShare = this.assists.tractionControl === 'full' ? 0.97 : 0.98;
       const cornerUse = clamp(
         (Math.abs(this.steerAngle) * speedAbs * speedAbs) / Math.max(4, this.spec.wheelbase * planarLat),
@@ -1241,7 +1241,7 @@ export class RaceCar {
       // A spinning rear tyre keeps some lateral bite. The old 4% floor (20%
       // grip) made a TCS-off hairpin exit snap to 48 deg; braking still locks.
       // 10% leaves ~32% lateral grip under full wheelspin.
-      const rearFloor = rearBrakeForce > drive ? 0.04 : 0.1;
+      const rearFloor = rearBrakeForce > drive ? 0.05 : 0.16;
       const rearLat = rearGrip * (rearLocked ? 0.1 : Math.sqrt(Math.max(rearFloor, 1 - rearLong * rearLong)));
 
       const axle = stepPlanarAxles(
@@ -1256,7 +1256,12 @@ export class RaceCar {
           cgToFront: spec.wheelbase * 0.46,
           yawInertia: spec.yawInertia,
           mass,
-          stability: this.assists.tractionControl === 'off' ? 0.3 : 0.65,
+          stability:
+            this.assists.tractionControl === 'off'
+              ? 0.45
+              : this.assists.tractionControl === 'full'
+                ? 0.9
+                : 0.78,
         },
         dt,
       );

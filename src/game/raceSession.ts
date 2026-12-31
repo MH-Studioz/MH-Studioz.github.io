@@ -47,6 +47,8 @@ export interface RaceSessionOptions {
   /** Weekend only: timed qualifying length, minutes. */
   qualifyingMinutes?: number;
   flags?: boolean;
+  /** Track limits rule. 'off' also switches off the jump-start rule. */
+  trackLimits?: 'off' | 'lenient' | 'strict';
   template: import('three').Group | null;
   onExit: () => void;
   /** Emits the local car pose for party races. */
@@ -166,6 +168,8 @@ export class RaceSession {
   private remoteSignature = '';
   /** Race control flags. */
   private flagsEnabled = false;
+  /** Jump-start rule: needs race flags on and track limits not set to off. */
+  private jumpStartRule = false;
   private yellowTimer = 0;
   private yellowU = 0;
   private yellowSector = 1;
@@ -180,6 +184,7 @@ export class RaceSession {
     this.opts = opts;
     this.partyStartAt = opts.party?.startAt ?? 0;
     this.flagsEnabled = opts.flags !== false && opts.mode !== 'timetrial';
+    this.jumpStartRule = this.flagsEnabled && opts.trackLimits !== 'off';
     // Wet sessions fit wets unless the driver already chose intermediates or wets.
     if (opts.weather === 'wet' && opts.playerConfig.livery.compound !== 'intermediate' && opts.playerConfig.livery.compound !== 'wet') {
       opts.playerConfig.livery.compound = 'wet';
@@ -869,12 +874,12 @@ export class RaceSession {
     const lights = clamp(Math.floor((this.countdown - firstLightAt) / interval) + 1, 0, 5);
     if (this.countdown < releaseAt) {
       if (lights > 0) {
-        this.hud.setStartLights(lights, lights >= 5 ? (this.flagsEnabled ? 'HOLD… DO NOT JUMP THE START' : 'HOLD…') : 'LIGHTS ON');
+        this.hud.setStartLights(lights, lights >= 5 ? (this.jumpStartRule ? 'HOLD… DO NOT JUMP THE START' : 'HOLD…') : 'LIGHTS ON');
         this.renderer.setStartLights(lights, false);
       }
     }
     this.racers.forEach((racer) => {
-      if (racer.isPlayer && this.flagsEnabled && this.countdown < releaseAt) {
+      if (racer.isPlayer && this.jumpStartRule && this.countdown < releaseAt) {
         // The throttle is live on the grid, so a jump start can happen (and be punished).
         racer.car.setInput(this.playerInput());
       } else {
@@ -883,7 +888,7 @@ export class RaceSession {
       racer.car.update(dt);
       racer.prevU = racer.car.u;
     });
-    if (this.flagsEnabled && this.countdown < releaseAt) this.checkJumpStart();
+    if (this.jumpStartRule && this.countdown < releaseAt) this.checkJumpStart();
     this.updateStandings();
     if (this.countdown >= releaseAt) {
       this.phase = 'running';

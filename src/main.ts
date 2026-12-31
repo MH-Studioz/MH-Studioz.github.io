@@ -7,8 +7,6 @@ import { buildTrack } from './tracks/trackBuilder';
 import { loadCarConfig } from './garage/carConfig';
 import type { CarConfig } from './garage/carConfig';
 import { GaragePreview } from './garage/garagePreview';
-import { loadCarTemplate } from './render/carVisual';
-import { ensureClassCarModel } from './render/carModels';
 import { HomeUI } from './ui/home';
 import { RaceSetupUI } from './ui/raceSetup';
 import { TimeTrialUI } from './ui/timeTrial';
@@ -86,24 +84,12 @@ async function bootApp(): Promise<void> {
   progress(38, `${catalog.features.length} CIRCUITS · BUILDING TRACK LIBRARY…`);
   await nextPaint(40);
 
-  let template: Group | null = null;
-  try {
-    // The detailed scan is optional: if the download stalls, boot continues on
-    // the procedural cars rather than leaving the player on the loading screen.
-    template = await Promise.race([
-      loadCarTemplate(),
-      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 12000)),
-    ]);
-  } catch (err) {
-    console.warn('[boot] car template failed; procedural car will be used.', err);
-  }
-  progress(64, template ? 'GP 2026 CAR LOADED · PREPARING STUDIO…' : 'PROCEDURAL CAR READY · PREPARING STUDIO…');
+  // Every car model is forged in code from keywords; no model download is needed.
+  const template: Group | null = null;
+  progress(64, 'FORGING CAR MODELS FROM KEYWORDS · PREPARING STUDIO…');
   await nextPaint(30);
 
   const config = loadCarConfig();
-  // Fetch the selected class's own scan in the background; the studio shows the
-  // procedural shell until it arrives.
-  void ensureClassCarModel(config.carClass);
   const canvas = document.getElementById('race-canvas') as HTMLCanvasElement | null;
   const garageCanvas = document.getElementById('garage-canvas') as HTMLCanvasElement | null;
   const homeCanvas = document.getElementById('home-car-canvas') as HTMLCanvasElement | null;
@@ -344,13 +330,8 @@ async function bootApp(): Promise<void> {
       ) {
         playerConfig.livery.compound = 'wet';
       }
-      // The grid is built immediately below, so the class scan has to be in hand
-      // (bounded, so a slow or missing file cannot hold up the race).
-      progress(70, `LOADING ${playerConfig.carClass.toUpperCase()} CAR…`);
-      await Promise.race([
-        ensureClassCarModel(playerConfig.carClass),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 8000)),
-      ]);
+      progress(70, `FORGING ${playerConfig.carClass.toUpperCase()} CAR…`);
+      await nextPaint(20);
       session = new RaceSession({
         canvas,
         track,
@@ -365,6 +346,7 @@ async function bootApp(): Promise<void> {
         aiMistakes: settings.aiMistakes,
         weather: settings.weather,
         flags: settings.flags,
+        trackLimits: settings.trackLimits,
         practiceMinutes: settings.practiceMinutes,
         qualifyingMinutes: settings.qualifyingMinutes,
         championship:
