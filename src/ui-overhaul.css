@@ -146,6 +146,7 @@
 }
 
 .home-intro > h1 {
+  margin: 8px 0 6px;
   font-family: var(--font);
   font-style: italic;
   font-weight: 800;
@@ -164,14 +165,17 @@
 
 .home-lead {
   max-width: 540px;
+  margin-bottom: 16px;
   color: #b9c3d2;
 }
 
 .home-mode-grid {
-  gap: 10px;
+  gap: 8px;
 }
 
 .home-mode-card {
+  min-height: 116px;
+  padding: 11px 14px 10px;
   border-radius: 0;
   border: 1px solid var(--line);
   border-left: 2px solid var(--line-strong);
@@ -187,7 +191,7 @@
 
 .home-mode-card.race {
   grid-column: 1 / -1;
-  min-height: 138px;
+  min-height: 104px;
   border-left: 3px solid var(--red);
   background:
     linear-gradient(100deg, rgba(255, 43, 28, 0.24) 0%, rgba(255, 43, 28, 0.05) 48%, rgba(10, 14, 21, 0.2) 100%),
@@ -196,15 +200,74 @@
 
 .home-mode-card.multiplayer {
   grid-column: 1 / -1;
-  min-height: 108px;
+  min-height: 90px;
   border-left: 3px solid var(--green);
+}
+
+/* On desktop the two full-width cards run horizontally so the home screen
+   fits a 720px-tall laptop viewport without pushing into the footer. */
+@media (min-width: 761px) {
+  .home-mode-card.race,
+  .home-mode-card.multiplayer {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "icon title arrow"
+      "icon copy arrow";
+    align-items: center;
+    align-content: center;
+    column-gap: 12px;
+    row-gap: 3px;
+    padding: 13px 16px;
+  }
+
+  .home-mode-card.race .home-mode-icon,
+  .home-mode-card.multiplayer .home-mode-icon {
+    grid-area: icon;
+    margin: 0;
+  }
+
+  .home-mode-card.race strong {
+    grid-area: title;
+    margin: 0;
+    font-size: 28px;
+    line-height: 1;
+  }
+
+  .home-mode-card.multiplayer strong {
+    grid-area: title;
+    margin: 0;
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  .home-mode-card.race small,
+  .home-mode-card.multiplayer small {
+    grid-area: copy;
+    max-width: 100%;
+  }
+
+  .home-mode-card.race .home-mode-arrow,
+  .home-mode-card.multiplayer .home-mode-arrow {
+    grid-area: arrow;
+    align-self: end;
+    margin: 0;
+    padding: 0;
+  }
+
+  .home-mode-card.race .home-mode-index,
+  .home-mode-card.multiplayer .home-mode-index {
+    top: 6px;
+    right: 12px;
+    font-size: 34px;
+  }
 }
 
 .home-mode-index {
   font-family: var(--font);
   font-style: italic;
   font-weight: 800;
-  font-size: 42px;
+  font-size: 36px;
   line-height: 1;
   letter-spacing: -0.02em;
   color: transparent;
@@ -217,13 +280,17 @@
 }
 
 .home-mode-icon {
-  width: 36px;
-  height: 36px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 6px;
   border-radius: 0;
   clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
   background: rgba(255, 43, 28, 0.2);
   color: #fff;
-  font-size: 15px;
+  font-size: 12px;
+  line-height: 1;
 }
 
 .home-mode-card.car .home-mode-icon {
@@ -242,11 +309,13 @@
 }
 
 .home-mode-card strong {
+  margin-bottom: 4px;
   font-family: var(--font);
   font-style: italic;
   font-weight: 800;
   font-stretch: 86%;
   letter-spacing: 0.03em;
+  line-height: 1.15;
 }
 
 .home-mode-card.race strong {
@@ -258,6 +327,7 @@
 }
 
 .home-mode-arrow {
+  padding-top: 6px;
   font-family: var(--font);
   font-weight: 700;
   letter-spacing: 0.14em;
@@ -302,7 +372,7 @@
   border-radius: 0;
   background: rgba(214, 255, 63, 0.06);
   color: #b3bfd0;
-  padding: 10px 14px;
+  padding: 8px 12px;
 }
 
 .home-tip b {
@@ -1735,6 +1805,9 @@ input[type="range"] {
     min-width: 82px;
     padding: 4px 9px;
   }
+  .home-mode-card {
+    min-height: 96px;
+  }
   .home-mode-card.race strong {
     font-size: 22px;
   }
@@ -1746,6 +1819,17 @@ input[type="range"] {
     grid-column: auto;
     min-height: 105px;
     border-left-width: 2px;
+  }
+}
+
+/* Tablets and narrow laptops stack the showcase under the cards, so the
+   home screen must scroll instead of clipping it. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  #screen-menu.home-screen {
+    overflow-y: auto;
+  }
+  #screen-menu.home-screen .home-layout {
+    flex: none;
   }
 }
 
