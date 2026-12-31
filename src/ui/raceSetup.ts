@@ -34,7 +34,9 @@ import {
 import type { TrackLibrary } from './trackLibrary';
 import { createTrackPreviewSvg } from '../tracks/geojsonLoader';
 
-export type RaceSetupTab = 'car' | 'circuit' | 'conditions' | 'rules';
+export type RaceSetupTab = 'type' | 'car' | 'circuit' | 'conditions' | 'rules';
+
+type RaceFormat = 'quick' | 'weekend' | 'championship';
 
 export interface RaceSetupCallbacks {
   onBack: () => void;
@@ -69,10 +71,11 @@ const CATEGORY_LABEL: Record<string, string> = {
 };
 
 const TABS: Array<{ id: RaceSetupTab; step: string; label: string }> = [
-  { id: 'car', step: '01', label: 'CAR' },
-  { id: 'circuit', step: '02', label: 'CIRCUIT' },
-  { id: 'conditions', step: '03', label: 'CONDITIONS' },
-  { id: 'rules', step: '04', label: 'RULES' },
+  { id: 'type', step: '01', label: 'RACE TYPE' },
+  { id: 'car', step: '02', label: 'CAR' },
+  { id: 'circuit', step: '03', label: 'CIRCUIT' },
+  { id: 'conditions', step: '04', label: 'CONDITIONS' },
+  { id: 'rules', step: '05', label: 'RULES' },
 ];
 
 function escapeText(text: string): string {
@@ -151,14 +154,16 @@ export class RaceSetupUI {
   private readonly callbacks: RaceSetupCallbacks;
   private settings: RaceSettings;
   private laps = 10;
-  private mode: 'quick' | 'weekend' | 'championship' = 'quick';
+  private mode: RaceFormat = 'quick';
   private championshipPanel: HTMLElement | null = null;
+  private weekendGrid: HTMLElement | null = null;
   private config: CarConfig;
   private classCards: HTMLButtonElement[] = [];
+  private typeCards: HTMLButtonElement[] = [];
   private weekendFields: HTMLElement[] = [];
   private tabButtons: HTMLButtonElement[] = [];
   private tabPanels: HTMLElement[] = [];
-  private currentTab: RaceSetupTab = 'car';
+  private currentTab: RaceSetupTab = 'type';
 
   constructor(library: TrackLibrary, callbacks: RaceSetupCallbacks) {
     this.library = library;
@@ -304,23 +309,38 @@ export class RaceSetupUI {
   private buildSettings(): void {
     const panel = element('race-settings-panel');
     const rulesPanel = element('race-rules-panel');
+    const typePanel = element('race-type-panel');
     panel.innerHTML = '';
     rulesPanel.innerHTML = '';
+    typePanel.innerHTML = '';
     this.weekendFields = [];
+    this.typeCards = [];
     const s = this.settings;
 
-    const format = segment<'quick' | 'weekend' | 'championship'>(
-      [
-        { label: 'QUICK RACE', value: 'quick' },
-        { label: 'WEEKEND', value: 'weekend' },
-        { label: 'CHAMPIONSHIP', value: 'championship' },
-      ],
-      this.mode,
-      (value) => {
-        this.mode = value;
+    // Step 01: the race format leads the builder. Each card explains what
+    // the session looks like before the car and circuit steps.
+    const typeGrid = document.createElement('div');
+    typeGrid.className = 'race-type-grid';
+    const typeOptions: Array<{ value: RaceFormat; tag: string; label: string; blurb: string }> = [
+      { value: 'quick', tag: 'SINGLE RACE', label: 'QUICK RACE', blurb: 'One race, straight to the grid.' },
+      { value: 'weekend', tag: 'PRACTICE + QUALIFY + RACE', label: 'RACE WEEKEND', blurb: 'Build up to the race with practice and qualifying.' },
+      { value: 'championship', tag: 'POINTS SEASON', label: 'CHAMPIONSHIP', blurb: 'Race the calendar for points. Standings and rounds are saved.' },
+    ];
+    typeOptions.forEach((option, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'race-type-card';
+      button.dataset.value = option.value;
+      button.innerHTML = `<span class="race-type-top"><span class="race-type-index">${String(index + 1).padStart(2, '0')}</span><span class="race-type-tag">${option.tag}</span></span><strong>${option.label}</strong><small>${option.blurb}</small><span class="race-type-pick">SELECT →</span>`;
+      button.addEventListener('click', () => {
+        this.mode = option.value;
         this.refreshFormat();
-      },
-    );
+      });
+      typeGrid.appendChild(button);
+      this.typeCards.push(button);
+    });
+    typePanel.appendChild(typeGrid);
+
     const practice = slider(
       0,
       30,
@@ -340,6 +360,11 @@ export class RaceSetupUI {
     const practiceField = field('PRACTICE', practice, 'FREE RUNNING BEFORE QUALIFYING');
     const qualifyingField = field('QUALIFYING', qualifying, 'TIMED SESSION · SETS THE GRID');
     this.weekendFields = [practiceField, qualifyingField];
+    const weekendGrid = document.createElement('div');
+    weekendGrid.className = 'race-type-weekend gp-settings-grid';
+    weekendGrid.append(practiceField, qualifyingField);
+    this.weekendGrid = weekendGrid;
+    typePanel.appendChild(weekendGrid);
 
     const weather = segment<WeatherMode>(
       [
@@ -422,9 +447,6 @@ export class RaceSetupUI {
     const rulesGrid = document.createElement('div');
     rulesGrid.className = 'gp-settings-grid';
     rulesGrid.append(
-      field('RACE FORMAT', format, 'QUICK RACE OR FULL WEEKEND'),
-      practiceField,
-      qualifyingField,
       field('TRACK LIMITS', limits, 'OFF, LENIENT OR STRICT'),
       field('RACE FLAGS', flags, 'RACE CONTROL MESSAGES'),
     );
@@ -432,16 +454,28 @@ export class RaceSetupUI {
     const champPanel = document.createElement('div');
     champPanel.id = 'champ-panel';
     champPanel.className = 'champ-panel hidden';
-    rulesPanel.appendChild(champPanel);
+    typePanel.appendChild(champPanel);
     this.championshipPanel = champPanel;
     this.refreshFormat();
   }
 
-  /** Show the session-length sliders only for a weekend, and relabel Start. */
-  private refreshFormat(): void {
-    for (const row of this.weekendFields) {
-      row.style.display = this.mode === 'weekend' ? '' : 'none';
+  private syncTypeCards(): void {
+    for (const card of this.typeCards) {
+      const active = card.dataset.value === this.mode;
+      card.classList.toggle('active', active);
+      const pick = card.querySelector<HTMLElement>('.race-type-pick');
+      if (pick) pick.textContent = active ? 'SELECTED ✓' : 'SELECT →';
     }
+  }
+
+  /** Show the weekend sessions and season panel for the active race type. */
+  private refreshFormat(): void {
+    const weekend = this.mode === 'weekend';
+    for (const row of this.weekendFields) {
+      row.style.display = weekend ? '' : 'none';
+    }
+    if (this.weekendGrid) this.weekendGrid.style.display = weekend ? '' : 'none';
+    this.syncTypeCards();
     this.refreshChampionshipPanel();
     if (this.mode === 'championship') this.syncChampionshipTrack();
     const startLabel = element('race-start').querySelector('span');
@@ -454,6 +488,7 @@ export class RaceSetupUI {
             ? 'START WEEKEND'
             : 'START RACE';
     }
+    this.updateTabLabels();
     this.refreshSummary();
   }
 
@@ -608,6 +643,13 @@ export class RaceSetupUI {
     const settings = this.settings;
     const rally = this.isRally;
     const meta: Record<RaceSetupTab, string> = {
+      type: rally
+        ? 'STAGE RUN'
+        : this.mode === 'championship'
+          ? 'CHAMPIONSHIP'
+          : this.mode === 'weekend'
+            ? 'RACE WEEKEND'
+            : 'QUICK RACE',
       car: spec.label.toUpperCase(),
       // The city keeps this caption readable in a narrow tab.
       circuit: (this.library.selected.location || this.library.selected.name).toUpperCase(),
@@ -615,10 +657,8 @@ export class RaceSetupUI {
         ? `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · STAGE`
         : `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · ${settings.aiCount === 0 ? 'SOLO' : `${settings.aiCount} AI`}`,
       rules: rally
-        ? 'STAGE RUN · SOLO'
-        : this.mode === 'championship'
-          ? `CHAMPIONSHIP · ${this.laps} LAPS`
-          : `${this.mode === 'weekend' ? 'WEEKEND' : 'QUICK'} · ${this.laps} LAPS`,
+        ? 'LIMITS OFF · SOLO'
+        : `LIMITS ${settings.trackLimits.toUpperCase()} · FLAGS ${settings.flags ? 'ON' : 'OFF'}`,
     };
     for (const button of this.tabButtons) {
       const small = button.querySelector('small');
@@ -631,6 +671,13 @@ export class RaceSetupUI {
     const spec = CAR_CLASSES[this.config.carClass];
     const settings = this.settings;
     const rally = this.isRally;
+    element('race-summary-type').textContent = rally
+      ? 'STAGE RUN'
+      : this.mode === 'championship'
+        ? 'CHAMPIONSHIP'
+        : this.mode === 'weekend'
+          ? 'RACE WEEKEND'
+          : 'QUICK RACE';
     element('race-summary-car').textContent = `${this.config.livery.tag} · ${spec.label.toUpperCase()}`;
     element('race-summary-track').textContent = this.library.selected.name.toUpperCase();
     element('race-summary-conditions').textContent = rally
@@ -639,9 +686,9 @@ export class RaceSetupUI {
     element('race-summary-rules').textContent = rally
       ? 'STAGE TIME TRIAL · NO TRAFFIC · LIMITS OFF'
       : this.mode === 'championship'
-        ? `CHAMPIONSHIP · 8 ROUNDS · ${AI_DIFFICULTY_LABELS[settings.aiDifficulty].toUpperCase()} · LIMITS ${settings.trackLimits.toUpperCase()}`
+        ? `8 ROUNDS · ${AI_DIFFICULTY_LABELS[settings.aiDifficulty].toUpperCase()} · LIMITS ${settings.trackLimits.toUpperCase()}`
         : this.mode === 'weekend'
-          ? `WEEKEND · P ${settings.practiceMinutes === 0 ? 'SKIP' : `${settings.practiceMinutes} MIN`} · Q ${settings.qualifyingMinutes} MIN · ${AI_DIFFICULTY_LABELS[settings.aiDifficulty].toUpperCase()}`
+          ? `P ${settings.practiceMinutes === 0 ? 'SKIP' : `${settings.practiceMinutes} MIN`} · Q ${settings.qualifyingMinutes} MIN · LIMITS ${settings.trackLimits.toUpperCase()}`
           : `${AI_DIFFICULTY_LABELS[settings.aiDifficulty].toUpperCase()} · ${AI_AGGRESSION_LABELS[settings.aiAggression].toUpperCase()} AGGRO · LIMITS ${settings.trackLimits.toUpperCase()} · FLAGS ${settings.flags ? 'ON' : 'OFF'}`;
     element('race-summary-laps').textContent = rally
       ? 'STAGE RUN'

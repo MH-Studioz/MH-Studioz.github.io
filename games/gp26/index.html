@@ -111,13 +111,21 @@
         <header class="sub-top">
           <button id="race-back" class="btn-back" type="button">← HOME</button>
           <div class="sub-title"><span class="eyebrow">RACE / SESSION BUILDER</span><h1>BUILD YOUR RACE</h1></div>
-          <div class="sub-top-note">Car <i>→</i> Circuit <i>→</i> Conditions <i>→</i> Rules</div>
+          <div class="sub-top-note">Type <i>→</i> Car <i>→</i> Circuit <i>→</i> Conditions <i>→</i> Rules</div>
         </header>
         <div class="race-setup-layout">
           <main class="race-flow">
           <nav id="race-tabs" class="race-tabs" role="tablist" aria-label="Race setup"></nav>
 
-          <section class="race-panel active" data-panel="car">
+          <section class="race-panel active" data-panel="type">
+            <div class="gp-block-head">
+              <span class="gp-step">01</span>
+              <div><h2>RACE TYPE</h2><small>Pick the session format first. Then set the car, circuit, conditions and rules.</small></div>
+            </div>
+            <div id="race-type-panel"></div>
+          </section>
+
+          <section class="race-panel" data-panel="car">
             <div class="race-car-hero">
               <div class="race-car-stage">
                 <canvas id="race-car-canvas"></canvas>
@@ -154,7 +162,7 @@
 
           <section class="race-panel" data-panel="circuit">
             <div class="gp-block-head">
-              <span class="gp-step">02</span>
+              <span class="gp-step">03</span>
               <div><h2>YOUR CIRCUIT</h2><small>41 real-world layouts plus two gravel rally stages, rendered from circuit geometry.</small></div>
               <button id="race-track-change" class="gp-text-btn" type="button">CHANGE CIRCUIT →</button>
             </div>
@@ -168,7 +176,7 @@
 
           <section class="race-panel" data-panel="conditions">
             <div class="gp-block-head">
-              <span class="gp-step">03</span>
+              <span class="gp-step">04</span>
               <div><h2>RACE CONDITIONS</h2><small>Weather, light, and the field you line up against.</small></div>
             </div>
             <div id="race-settings-panel"></div>
@@ -176,8 +184,8 @@
 
           <section class="race-panel" data-panel="rules">
             <div class="gp-block-head">
-              <span class="gp-step">04</span>
-              <div><h2>SESSION RULES</h2><small>Race format, practice and qualifying time, race control.</small></div>
+              <span class="gp-step">05</span>
+              <div><h2>SESSION RULES</h2><small>Track limits and race control for the session.</small></div>
             </div>
             <div id="race-rules-panel"></div>
             <div class="race-panel-note">RACE DISTANCE IS SET IN THE SESSION SUMMARY →</div>
@@ -188,6 +196,7 @@
             <span class="eyebrow">SESSION SUMMARY</span>
             <h2>READY TO GO?</h2>
             <div class="race-summary-rows">
+              <div><span>TYPE</span><b id="race-summary-type">QUICK RACE</b></div>
               <div><span>CAR</span><b id="race-summary-car">APX · GP HYBRID</b></div>
               <div><span>CIRCUIT</span><b id="race-summary-track">MONZA</b></div>
               <div><span>CONDITIONS</span><b id="race-summary-conditions">DRY · DAY · 9 AI</b></div>

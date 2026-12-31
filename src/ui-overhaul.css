@@ -569,6 +569,7 @@
 }
 
 .race-tabs {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -602,6 +603,116 @@
 
 .race-tab.active small {
   color: rgba(255, 255, 255, 0.75);
+}
+
+/* ----------------------------- race type ----------------------------- */
+
+.race-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.race-type-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-height: 142px;
+  padding: 13px 14px 12px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--line-strong);
+  background: var(--carbon), rgba(10, 14, 21, 0.75);
+  color: var(--muted);
+  text-align: left;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+
+.race-type-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--line-strong);
+}
+
+.race-type-card.active {
+  border-color: transparent;
+  border-left: 3px solid var(--red);
+  background:
+    linear-gradient(120deg, rgba(255, 43, 28, 0.28), rgba(255, 43, 28, 0.05) 62%),
+    var(--carbon);
+}
+
+.race-type-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.race-type-index {
+  font-family: var(--font);
+  font-style: italic;
+  font-weight: 800;
+  font-size: 22px;
+  line-height: 1;
+  color: transparent;
+  -webkit-text-stroke: 1px rgba(255, 255, 255, 0.26);
+}
+
+.race-type-tag {
+  font-family: var(--font);
+  font-size: 7px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--lime);
+  text-align: right;
+}
+
+.race-type-card strong {
+  font-family: var(--font);
+  font-style: italic;
+  font-weight: 800;
+  font-stretch: 86%;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: #fff;
+}
+
+.race-type-card small {
+  color: #a9b4c5;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.race-type-pick {
+  margin-top: auto;
+  padding-top: 4px;
+  font-family: var(--font);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--dim);
+}
+
+.race-type-card:hover .race-type-pick,
+.race-type-card.active .race-type-pick {
+  color: var(--lime);
+}
+
+.race-type-card.active .race-type-index {
+  -webkit-text-stroke-color: rgba(255, 255, 255, 0.65);
+}
+
+.race-type-card.active .race-type-tag {
+  color: #fff;
+}
+
+.race-type-weekend {
+  margin-top: 14px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
 }
 
 .gp-seg {
@@ -1819,6 +1930,18 @@ input[type="range"] {
     grid-column: auto;
     min-height: 105px;
     border-left-width: 2px;
+  }
+  .race-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .race-tab:first-child {
+    grid-column: 1 / -1;
+  }
+  .race-type-grid {
+    grid-template-columns: 1fr;
+  }
+  .race-type-card {
+    min-height: 0;
   }
 }
 
