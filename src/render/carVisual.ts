@@ -38,10 +38,6 @@ interface LiveryUniforms {
   uCarInv: { value: THREE.Matrix4 };
   uMin: { value: THREE.Vector3 };
   uSize: { value: THREE.Vector3 };
-  /** Greenhouse band (yMin, yMax, zMin, zMax) kept free of livery paint. */
-  uCabin: { value: THREE.Vector4 };
-  /** Up-facing threshold above which a panel is roof/bonnet and keeps paint. */
-  uCabinFlat: { value: number };
   uPrimary: { value: THREE.Color };
   uSecondary: { value: THREE.Color };
   uAccent: { value: THREE.Color };
@@ -94,9 +90,6 @@ function createLiveryUniforms(config: CarConfig): LiveryUniforms {
     uCarInv: { value: new THREE.Matrix4() },
     uMin: { value: new THREE.Vector3(-1, 0, -2.8) },
     uSize: { value: new THREE.Vector3(2, 1.3, 5.6) },
-    // zMin > zMax disables the band, so the procedural cars are unaffected.
-    uCabin: { value: new THREE.Vector4(0, 0, 1, 0) },
-    uCabinFlat: { value: 0.82 },
     uPrimary: { value: new THREE.Color(config.livery.primary) },
     uSecondary: { value: new THREE.Color(config.livery.secondary) },
     uAccent: { value: new THREE.Color(config.livery.accent) },
@@ -116,8 +109,6 @@ varying vec3 vLiveryPos;
 varying vec3 vLiveryNrm;
 uniform vec3 uMin;
 uniform vec3 uSize;
-uniform vec4 uCabin;
-uniform float uCabinFlat;
 uniform vec3 uPrimary;
 uniform vec3 uSecondary;
 uniform vec3 uAccent;
@@ -130,44 +121,57 @@ vec3 lp = clamp((vLiveryPos - uMin) / max(uSize, vec3(0.001)), 0.0, 1.0);
 float px = abs(lp.x - 0.5) * 2.0;
 float py = lp.y;
 float pz = lp.z;
+vec3 ln = normalize(vLiveryNrm);
+// 0 on the bonnet, roof and deck; 1 on a flank. Patterns choose their axis
+// from this: px barely changes across a flat side, and py is constant on a
+// roof, so a pattern that reads on one surface disappears on the other.
+float side = clamp(abs(ln.x) / max(0.15, abs(ln.x) + abs(ln.y)), 0.0, 1.0);
 vec3 livery = uPrimary;
 if (uPattern < 0.5) {
-  // A narrow, 14% accent stripe. At 30% the near-white accent still turned
-  // the rally's broad bonnet and front clip into one pale sheet in daylight;
-  // the stripe now fades out before the nose so the bumper stays body colour.
-  float stripe = 1.0 - smoothstep(0.03, 0.065, abs(px - 0.62));
-  stripe *= 1.0 - smoothstep(0.78, 0.92, pz);
-  livery = mix(livery, uAccent, stripe * 0.14);
-  livery = mix(livery, uSecondary, smoothstep(0.42, 0.0, py) * 0.55);
+  // Classic stripes: twin secondary stripes with an accent pinstripe. They
+  // run along the deck and continue as a band along both flanks, so the
+  // pattern reads from the front, the side and the top.
+  float topStripe = smoothstep(0.12, 0.16, px) * (1.0 - smoothstep(0.28, 0.32, px));
+  float topLine = smoothstep(0.33, 0.345, px) * (1.0 - smoothstep(0.365, 0.38, px));
+  float sideStripe = smoothstep(0.42, 0.46, py) * (1.0 - smoothstep(0.60, 0.64, py));
+  float sideLine = smoothstep(0.655, 0.67, py) * (1.0 - smoothstep(0.695, 0.71, py));
+  livery = mix(livery, uSecondary, mix(topStripe, sideStripe, side) * 0.96);
+  livery = mix(livery, uAccent, mix(topLine, sideLine, side) * 0.92);
+  livery = mix(livery, uSecondary, (1.0 - smoothstep(0.0, 0.16, py)) * 0.35);
 } else if (uPattern < 1.5) {
-  livery = mix(uPrimary, uSecondary, (1.0 - smoothstep(0.12, 0.82, pz)) * 0.88);
-  livery = mix(livery, uAccent, smoothstep(0.88, 1.0, py) * 0.55);
-  livery = mix(livery, uAccent, smoothstep(0.06, 0.0, abs(px - 0.3)) * 0.35);
+  // Fade: the nose starts in the primary colour and blends through the
+  // secondary colour into an accent tail, with a soft accent sheen on the roof.
+  livery = mix(uPrimary, uSecondary, (1.0 - smoothstep(0.25, 0.80, pz)) * 0.92);
+  livery = mix(livery, uAccent, (1.0 - smoothstep(0.0, 0.26, pz)) * 0.55);
+  livery = mix(livery, uAccent, smoothstep(0.82, 0.98, py) * 0.18);
 } else if (uPattern < 2.5) {
-  float band = fract(pz * 6.2 + px * 1.15);
-  float chev = smoothstep(0.0, 0.05, band) * (1.0 - smoothstep(0.1, 0.19, band));
-  livery = mix(livery, uAccent, chev * 0.82 * smoothstep(0.1, 0.55, py));
-  livery = mix(livery, uSecondary, (1.0 - py) * 0.35);
+  // Chevron: diagonal accent and secondary bands. px turns them into V shapes
+  // over the deck, and py tilts them on the flanks.
+  float band = fract(pz * 5.2 + px * 1.15 + py * 0.9);
+  float accentBand = smoothstep(0.0, 0.05, band) * (1.0 - smoothstep(0.09, 0.15, band));
+  float secondaryBand = smoothstep(0.24, 0.30, band) * (1.0 - smoothstep(0.46, 0.52, band));
+  livery = mix(livery, uSecondary, secondaryBand * 0.92);
+  livery = mix(livery, uAccent, accentBand * 0.86);
+  livery = mix(livery, uSecondary, (1.0 - py) * 0.25);
 } else if (uPattern < 3.5) {
-  vec2 grid = vec2(px * 13.0, pz * 27.0 + py * 4.0);
-  float dots = smoothstep(0.34, 0.16, length(fract(grid) - 0.5));
-  livery = mix(livery, uAccent, dots * 0.5);
-  livery = mix(livery, uSecondary, (1.0 - dots) * 0.2);
+  // Halftone: dots of primary over a secondary-to-accent wash. The dot grid
+  // switches axis on the flanks so the pattern shows from the side as well.
+  livery = mix(uSecondary, uAccent, smoothstep(0.1, 0.95, pz) * 0.42);
+  float gridX = mix(px * 12.0, py * 15.0, side);
+  vec2 grid = vec2(gridX, pz * 27.0);
+  float dots = smoothstep(0.36, 0.20, length(fract(grid) - 0.5));
+  livery = mix(livery, uPrimary, dots * 0.82);
+  livery = mix(livery, uAccent, smoothstep(0.86, 0.98, py) * (1.0 - dots) * 0.16);
 } else {
-  livery = mix(uSecondary, uPrimary, smoothstep(0.08, 0.8, pz));
-  livery = mix(livery, uAccent, (1.0 - smoothstep(0.018, 0.055, abs(px - 0.17))) * 0.9);
+  // Minimal: secondary lower body, primary upper body and an accent belt line,
+  // plus one thin accent stripe down the centre of the deck.
+  livery = mix(uSecondary, uPrimary, smoothstep(0.44, 0.48, py));
+  float belt = 1.0 - smoothstep(0.010, 0.022, abs(py - 0.505));
+  livery = mix(livery, uAccent, belt * 0.94);
+  float deckStripe = (1.0 - smoothstep(0.025, 0.055, px)) * smoothstep(0.55, 0.75, abs(ln.y));
+  livery = mix(livery, uAccent, deckStripe * 0.85);
 }
 livery *= 1.0 - step(1.5, uFinish) * 0.36;
-// Keep the livery out of the glazing. Flat, up-facing panels inside the band
-// are roof and bonnet, so they stay painted; everything else reads as glass.
-// The band fades over a few centimetres so it does not leave a hard rectangle
-// across a flank or a quarter panel.
-float cabinY = smoothstep(uCabin.x - 0.025, uCabin.x + 0.025, py) * (1.0 - smoothstep(uCabin.y - 0.025, uCabin.y + 0.025, py));
-float cabinZ = smoothstep(uCabin.z - 0.025, uCabin.z + 0.025, pz) * (1.0 - smoothstep(uCabin.w - 0.025, uCabin.w + 0.025, pz));
-// The default 0.82 keeps roofs (their faces average 0.86+) painted while a
-// hatchback's heavily raked rear screen still counts as glazing.
-float horizontal = step(uCabinFlat, abs(normalize(vLiveryNrm).y));
-livery = mix(livery, vec3(0.014, 0.019, 0.026), cabinY * cabinZ * (1.0 - horizontal));
 diffuseColor.rgb = livery;
 `;
 
@@ -191,8 +195,6 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
     shader.uniforms.uCarInv = uniforms.uCarInv;
     shader.uniforms.uMin = uniforms.uMin;
     shader.uniforms.uSize = uniforms.uSize;
-    shader.uniforms.uCabin = uniforms.uCabin;
-    shader.uniforms.uCabinFlat = uniforms.uCabinFlat;
     shader.uniforms.uPrimary = uniforms.uPrimary;
     shader.uniforms.uSecondary = uniforms.uSecondary;
     shader.uniforms.uAccent = uniforms.uAccent;
@@ -202,13 +204,13 @@ function createLiveryMaterial(config: CarConfig, uniforms: LiveryUniforms): THRE
       .replace('#include <common>', `#include <common>\n${LIVERY_VERTEX}`)
       .replace(
         '#include <begin_vertex>',
-        `#include <begin_vertex>\nvLiveryPos = (uCarInv * modelMatrix * vec4(transformed, 1.0)).xyz;\nvLiveryNrm = objectNormal;`,
+        `#include <begin_vertex>\nmat4 liveryM = uCarInv * modelMatrix;\nvLiveryPos = (liveryM * vec4(transformed, 1.0)).xyz;\nvLiveryNrm = mat3(liveryM) * objectNormal;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${LIVERY_FRAGMENT}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${LIVERY_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'apex-gp-livery-v7';
+  mat.customProgramCacheKey = () => 'apex-gp-livery-v8';
   return mat;
 }
 
@@ -315,7 +317,6 @@ export class CarVisual {
   /** One lens material per light type, shared by every lamp on this car. */
   private readonly lightMaterials = new Map<'head' | 'drl' | 'tail' | 'marker', THREE.MeshStandardMaterial>();
   private sidewallMat: THREE.MeshStandardMaterial | null = null;
-  private compoundRingMat: THREE.MeshStandardMaterial | null = null;
   private brakeDiscMat: THREE.MeshStandardMaterial | null = null;
 
   constructor(config: CarConfig, lowDetail = false) {
@@ -566,21 +567,6 @@ export class CarVisual {
       side: THREE.DoubleSide,
     });
     this.sidewallMat = mat;
-    this.ringMaterials.push(mat);
-    return mat;
-  }
-
-  private compoundRingMaterial(): THREE.MeshStandardMaterial {
-    if (this.compoundRingMat) return this.compoundRingMat;
-    const compound = COMPOUNDS[this.config.livery.compound];
-    const mat = new THREE.MeshStandardMaterial({
-      color: compound.color,
-      emissive: new THREE.Color(compound.color).multiplyScalar(0.16),
-      roughness: 0.45,
-      metalness: 0.1,
-      side: THREE.DoubleSide,
-    });
-    this.compoundRingMat = mat;
     this.ringMaterials.push(mat);
     return mat;
   }

@@ -6,33 +6,69 @@ export const CAMERA_MODES: CameraMode[] = ['chase', 'interior', 'hood', 'tv'];
 
 /**
  * Onboard cameras ride with the car, so they take their offset in car-local
- * units (metres) and look straight down the road rather than lagging behind.
+ * metres and are placed rigidly on the car each frame. Smoothing their position
+ * made them lag behind the cockpit and clip into the body when the car moved.
  */
 interface OnboardCamera {
   eye: [number, number, number];
   look: [number, number, number];
-  follow: number;
   fov: number;
 }
 
 const ONBOARD: Record<'interior' | 'hood', OnboardCamera> = {
   // Driver's eye: low, behind the windscreen, level with the wheel rim.
-  interior: { eye: [0, 1.14, -0.55], look: [0, 0.95, 40], follow: 42, fov: 72 },
+  interior: { eye: [0, 1.14, -0.55], look: [0, 0.95, 40], fov: 72 },
   // Bonnet: just ahead of the screen, low over the nose.
-  hood: { eye: [0, 1.02, 1.78], look: [0, 0.72, 36], follow: 46, fov: 76 },
+  hood: { eye: [0, 1.02, 1.78], look: [0, 0.72, 36], fov: 76 },
 };
 
+/** Frame-rate independent smoothing toward a target value. */
+function damp(current: number, target: number, rate: number, dt: number): number {
+  return current + (target - current) * (1 - Math.exp(-rate * dt));
+}
+
+/** Shortest signed angle from `from` to `to`, in (-PI, PI]. */
+function angleDelta(from: number, to: number): number {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function dampAngle(current: number, target: number, rate: number, dt: number): number {
+  return current + angleDelta(current, target) * (1 - Math.exp(-rate * dt));
+}
+
+/**
+ * Camera rig for the race views.
+ *
+ * The chase view is built from a smoothed yaw around the car, not from a
+ * smoothed world position. The old rig lerped its position toward a target
+ * ahead of the car and added a speed-based lead to hide the resulting lag. The
+ * two terms fought each other in corners and under braking, so the camera
+ * surged and swung, and the lag changed with frame time. Here the mount stays
+ * a fixed distance behind the car, the yaw trails the heading a little, and the
+ * view direction leads gently toward the track ahead. Onboard views are rigid.
+ * Shake is a smooth sine rumble instead of random per-frame offsets.
+ */
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
   mode: CameraMode = 'chase';
-  private look = new THREE.Vector3();
-  private pos = new THREE.Vector3();
-  private shake = 0;
-  /** Smoothed look-into-the-corner offset, metres. */
-  private steerLook = 0;
-  /** Smoothed camera bank into fast corners, radians. */
+  /** Smoothed camera heading, radians. */
+  private yaw = 0;
+  /** Smoothed view direction, radians. */
+  private lookYaw = 0;
+  /** Smoothed chase distance, metres. */
+  private back = 5.8;
+  /** Smoothed chase height, metres. */
+  private height = 1.68;
   private roll = 0;
+  private fov = 64;
+  private shake = 0;
+  private time = 0;
   private initialised = false;
+  private readonly pos = new THREE.Vector3();
+  private readonly look = new THREE.Vector3();
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(64, aspect, 0.1, 6000);
@@ -51,9 +87,8 @@ export class CameraRig {
 
   /**
    * `clearBehind` is the distance to the nearest car directly behind, if any.
-   * The chase camera normally sits 7.4 m back, which is inside a car sitting on
-   * the grid row behind; it pulls in just enough to clear that car's nose and
-   * eases back out as the gap opens. With nobody behind it never moves.
+   * The chase camera pulls in just enough to clear that car's nose and eases
+   * back out as the gap opens. With nobody behind it stays at its full mount.
    */
   update(
     dt: number,
@@ -67,107 +102,128 @@ export class CameraRig {
     onKerb = false,
     ahead?: THREE.Vector3,
   ): void {
-    const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
-    const right = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading));
-    // The camera opens up with speed. 62 degrees at rest is already a wide
-    // chase view; the extra 18 degrees by 300 km/h is the main speed cue.
-    const speedFov = 62 + Math.min(18, Math.abs(speed) * 0.22);
-    const c = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+    const step = Math.max(0, Math.min(0.1, dt));
+    this.time += step;
+    const speedAbs = Math.abs(speed);
+    const fx = Math.sin(heading);
+    const fz = Math.cos(heading);
+    const rx = Math.cos(heading);
+    const rz = -Math.sin(heading);
 
     if (!this.initialised) {
-      this.pos.copy(carPos).addScaledVector(forward, -8).add(new THREE.Vector3(0, 3.4, 0));
-      this.look.copy(carPos).addScaledVector(forward, 8);
+      this.yaw = heading;
+      this.lookYaw = heading;
+      this.back = longCar ? 9.8 : 5.8;
+      this.height = longCar ? 3.2 : 1.68;
+      this.fov = 62;
       this.initialised = true;
     }
 
-    if (this.mode === 'chase') {
-      // Close and low: just behind the rear wing, at the height of the engine
-      // cover. The old 7.4 m / 2.7 m perch made a 300 km/h straight look like
-      // a drive in a road car.
-      // Low, just behind the rear wing, so wing angle and every yaw correction
-      // read large. The camera pulls in for a car close behind on the grid.
-      const desired = new THREE.Vector3().copy(carPos);
-      desired.add(new THREE.Vector3(0, longCar ? 3.2 : 1.68, 0));
-      const back = longCar
-        ? Math.min(9.8, Math.max(8.0, clearBehind - 3.2))
-        : Math.min(5.8, Math.max(4.6, clearBehind - 2.9));
-      desired.addScaledVector(forward, -back);
-      const followRate = 8.2;
-      // Smoothing alone leaves the camera trailing by speed / rate: at
-      // 300 km/h that was 10 m behind the 6 m mount, so the car shrank into
-      // the distance. Feed the lag back in so the mount stays 6 m back.
-      desired.addScaledVector(forward, Math.min(13, Math.abs(speed) / followRate));
-      this.pos.lerp(desired, 1 - Math.exp(-dt * followRate));
+    // Direction to the point on the track ahead, relative to the car heading.
+    let aheadRel = 0;
+    if (ahead) {
+      const dx = ahead.x - carPos.x;
+      const dz = ahead.z - carPos.z;
+      if (dx * dx + dz * dz > 4) aheadRel = angleDelta(heading, Math.atan2(dx, dz));
+    }
 
-      const lookTarget = new THREE.Vector3().copy(carPos);
-      lookTarget.add(new THREE.Vector3(0, longCar ? 1.05 : 0.72, 0));
-      lookTarget.addScaledVector(forward, longCar ? 15 : 12);
-      // Aim part-way down the road instead of straight out of the nose. On a
-      // straight this is the same line; into a corner it leads the turn and
-      // stops the camera swinging after every small heading correction.
-      if (ahead) {
-        // Lead the corner more at speed; at walking pace keep the car near the
-        // centre of the frame instead of aiming across the apex.
-        const aheadWeight = 0.3 + Math.min(0.22, Math.abs(speed) * 0.003);
-        lookTarget.lerp(
-          new THREE.Vector3(ahead.x, carPos.y + (longCar ? 1.4 : 1.0), ahead.z),
-          aheadWeight,
-        );
-      }
-      // A small extra lean into the corner. Yaw rate dominates at speed; the
-      // steering angle shows the turn at walking pace.
-      const wantLean = c(yawRate * 10 + steerAngle * 0.6, -1.8, 1.8);
-      this.steerLook += (wantLean - this.steerLook) * Math.min(1, dt * 3.2);
-      lookTarget.addScaledVector(right, this.steerLook);
-      const lookRate = 7.5;
-      lookTarget.addScaledVector(forward, Math.min(14, Math.abs(speed) / lookRate));
-      this.look.lerp(lookTarget, 1 - Math.exp(-dt * lookRate));
-      this.camera.fov += (speedFov - this.camera.fov) * Math.min(1, dt * 6);
+    let wantFov = 62;
+    let wantRoll = 0;
+
+    if (this.mode === 'chase') {
+      // Follow the car's heading with a small, frame-rate independent lag.
+      this.yaw = dampAngle(this.yaw, heading, 8.5, step);
+
+      // Pull in for a car close behind on the grid, ease back out when clear.
+      const minBack = longCar ? 8.0 : 4.6;
+      const maxBack = longCar ? 9.8 : 5.8;
+      const gap = longCar ? clearBehind - 3.2 : clearBehind - 2.9;
+      const wantBack = Number.isFinite(gap) ? Math.max(minBack, Math.min(maxBack, gap)) : maxBack;
+      this.back = damp(this.back, wantBack, 5.5, step);
+
+      this.height = damp(this.height, longCar ? 3.2 : 1.68, 5.5, step);
+      this.pos.set(
+        carPos.x - Math.sin(this.yaw) * this.back,
+        carPos.y + this.height,
+        carPos.z - Math.cos(this.yaw) * this.back,
+      );
+
+      // Aim part-way toward the road ahead and add a small corner lead. Both
+      // are angles around the car, so the target cannot overshoot or surge.
+      const aheadWeight = 0.26 + Math.min(0.22, speedAbs * 0.003);
+      const cornerLead = Math.max(-0.22, Math.min(0.22, yawRate * 0.22 + steerAngle * 0.12));
+      const wantLook = heading + Math.max(-0.85, Math.min(0.85, aheadRel)) * aheadWeight + cornerLead;
+      this.lookYaw = dampAngle(this.lookYaw, wantLook, 7.5, step);
+
+      const lookDist = (longCar ? 15 : 12) + Math.min(14, speedAbs * 0.16);
+      this.look.set(
+        carPos.x + Math.sin(this.lookYaw) * lookDist,
+        carPos.y + (longCar ? 1.05 : 0.72),
+        carPos.z + Math.cos(this.lookYaw) * lookDist,
+      );
+
+      // The view opens up with speed: the main cue for how fast the car is going.
+      wantFov = 62 + Math.min(18, speedAbs * 0.22);
+      wantRoll = Math.max(-0.026, Math.min(0.026, yawRate * 0.05 + steerAngle * 0.04));
     } else if (this.mode === 'interior' || this.mode === 'hood') {
       const rig = ONBOARD[this.mode];
-      const desired = new THREE.Vector3().copy(carPos);
-      desired.addScaledVector(forward, rig.eye[2]);
-      desired.addScaledVector(right, rig.eye[0]);
-      desired.y += rig.eye[1];
-      this.pos.lerp(desired, 1 - Math.exp(-dt * rig.follow));
-      const lookTarget = new THREE.Vector3().copy(carPos);
-      lookTarget.addScaledVector(forward, rig.look[2]);
-      lookTarget.y += rig.look[1];
-      this.look.lerp(lookTarget, 1 - Math.exp(-dt * (rig.follow - 6)));
-      this.camera.fov += (rig.fov - this.camera.fov) * Math.min(1, dt * 6);
+      // Keep the smoothing state near the car so switching back to chase is calm.
+      this.yaw = dampAngle(this.yaw, heading, 12, step);
+      this.lookYaw = dampAngle(this.lookYaw, heading, 12, step);
+      // Rigid mount: no positional lag, so the view never drifts into the body.
+      this.pos.set(
+        carPos.x + fx * rig.eye[2] + rx * rig.eye[0],
+        carPos.y + rig.eye[1],
+        carPos.z + fz * rig.eye[2] + rz * rig.eye[0],
+      );
+      this.look.set(
+        carPos.x + fx * rig.look[2] + rx * rig.look[0],
+        carPos.y + rig.look[1],
+        carPos.z + fz * rig.look[2] + rz * rig.look[0],
+      );
+      wantFov = rig.fov;
     } else {
-      const desired = new THREE.Vector3().copy(carPos).addScaledVector(forward, -16);
-      desired.y += 17;
-      this.pos.lerp(desired, 1 - Math.exp(-dt * 2.4));
-      const lookTarget = new THREE.Vector3().copy(carPos).addScaledVector(forward, 9);
-      lookTarget.y += 0.8;
-      this.look.lerp(lookTarget, 1 - Math.exp(-dt * 4.5));
-      this.camera.fov += (70 - this.camera.fov) * Math.min(1, dt * 3);
+      // Broadcast view: high, wide and slower to swing around the car.
+      this.yaw = dampAngle(this.yaw, heading, 3.0, step);
+      const wantLook = heading + Math.max(-0.7, Math.min(0.7, aheadRel)) * 0.35;
+      this.lookYaw = dampAngle(this.lookYaw, wantLook, 3.2, step);
+      this.pos.set(
+        carPos.x - Math.sin(this.yaw) * 16,
+        carPos.y + 17,
+        carPos.z - Math.cos(this.yaw) * 16,
+      );
+      this.look.set(
+        carPos.x + Math.sin(this.lookYaw) * 10,
+        carPos.y + 0.8,
+        carPos.z + Math.cos(this.lookYaw) * 10,
+      );
+      wantFov = 70;
     }
 
-    // Kerb rumble: a small, speed-scaled shake while a wheel is on a kerb. It
-    // is a physical cue, not a random wobble on the straights.
-    if (onKerb && Math.abs(speed) > 8) {
-      this.shake = Math.max(this.shake, Math.min(0.42, 0.12 + Math.abs(speed) * 0.003));
+    // Kerb rumble: a small, speed-scaled shake while a wheel is on a kerb.
+    if (onKerb && speedAbs > 8) {
+      this.shake = Math.max(this.shake, Math.min(0.42, 0.12 + speedAbs * 0.003));
     }
-    this.shake = Math.max(0, this.shake - dt * 2.2);
-    const jitter = this.shake * 0.16;
+    this.shake *= Math.exp(-step * 2.6);
+    if (this.shake < 0.001) this.shake = 0;
+    if (this.shake > 0) {
+      // Smooth rumble: two detuned sines per axis, so it stays continuous
+      // from frame to frame instead of firing random offsets at frame rate.
+      const amp = this.shake * 0.11;
+      const t = this.time;
+      const nx = Math.sin(t * 53.0) * 0.6 + Math.sin(t * 79.0 + 1.3) * 0.4;
+      const ny = Math.sin(t * 67.0 + 0.6) * 0.6 + Math.sin(t * 97.0 + 2.1) * 0.4;
+      this.pos.x += Math.cos(this.yaw) * nx * amp;
+      this.pos.z += -Math.sin(this.yaw) * nx * amp;
+      this.pos.y += ny * amp * 0.55;
+    }
+
+    this.fov = damp(this.fov, wantFov, 5, step);
+    this.roll = damp(this.roll, wantRoll, 4.5, step);
     this.camera.position.copy(this.pos);
-    if (jitter > 0.001) {
-      this.camera.position.x += (Math.random() - 0.5) * jitter;
-      this.camera.position.y += (Math.random() - 0.5) * jitter * 0.6;
-    }
-    // A faint high-speed buzz and a bank into quick corners make the camera
-    // feel bolted to the car instead of gliding behind it.
-    const rush = this.mode === 'chase' ? Math.min(0.012, Math.max(0, Math.abs(speed) - 35) * 0.00035) : 0;
-    if (rush > 0.0001) {
-      this.camera.position.x += (Math.random() - 0.5) * rush;
-      this.camera.position.y += (Math.random() - 0.5) * rush;
-    }
     this.camera.lookAt(this.look);
-    const wantRoll = this.mode === 'tv' ? 0 : Math.max(-0.055, Math.min(0.055, yawRate * 0.085 + steerAngle * 0.16));
-    this.roll += (wantRoll - this.roll) * Math.min(1, dt * 6);
-    if (Math.abs(this.roll) > 0.0005) this.camera.rotateZ(this.roll);
+    if (Math.abs(this.roll) > 0.0002) this.camera.rotateZ(this.roll);
+    this.camera.fov = this.fov;
     this.camera.updateProjectionMatrix();
   }
 

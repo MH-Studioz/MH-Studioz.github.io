@@ -370,7 +370,7 @@ export class GarageUI {
     for (const chip of this.patternChips) {
       let bg = '';
       if (chip.value === 'classic') {
-        bg = `repeating-linear-gradient(90deg, ${l.primary} 0 18%, ${l.secondary} 18% 30%, ${l.accent} 30% 34%)`;
+        bg = `linear-gradient(90deg, ${l.primary} 0 24%, ${l.secondary} 24% 38%, ${l.accent} 38% 42%, ${l.primary} 42% 58%, ${l.accent} 58% 62%, ${l.secondary} 62% 76%, ${l.primary} 76%)`;
       } else if (chip.value === 'fade') {
         bg = `linear-gradient(90deg, ${l.primary}, ${l.secondary} 62%, ${l.accent})`;
       } else if (chip.value === 'chevron') {
@@ -378,7 +378,7 @@ export class GarageUI {
       } else if (chip.value === 'halftone') {
         bg = `radial-gradient(circle, ${l.primary} 22%, transparent 23%) 0 0/7px 7px, linear-gradient(180deg, ${l.secondary}, ${l.accent})`;
       } else {
-        bg = `linear-gradient(180deg, ${l.secondary} 0 58%, ${l.primary} 58% 82%, ${l.accent} 82%)`;
+        bg = `linear-gradient(180deg, ${l.secondary} 0 44%, ${l.accent} 44% 48%, ${l.primary} 48%)`;
       }
       chip.swatch.style.background = bg;
     }
