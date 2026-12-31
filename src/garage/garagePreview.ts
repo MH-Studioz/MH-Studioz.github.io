@@ -8,7 +8,6 @@ export class GaragePreview {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private car: CarVisual | null = null;
-  private template: THREE.Group | null;
   private config: CarConfig;
   private angle = 0.5;
   private autoRotate = true;
@@ -21,13 +20,11 @@ export class GaragePreview {
   constructor(
     canvas: HTMLCanvasElement,
     config: CarConfig,
-    template: THREE.Group | null,
     /** Frames the car tighter in the shorter race-setup stage. */
     options?: { zoom?: number },
   ) {
     this.canvas = canvas;
     this.config = config;
-    this.template = template;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -139,7 +136,7 @@ export class GaragePreview {
       this.scene.remove(this.car.group);
       this.car = null;
     }
-    this.car = new CarVisual(this.config, this.template);
+    this.car = new CarVisual(this.config);
     this.car.group.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {
         (o as THREE.Mesh).castShadow = true;

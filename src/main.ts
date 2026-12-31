@@ -1,7 +1,6 @@
 import './style.css';
 import './shell.css';
 import './ui-overhaul.css';
-import type { Group } from 'three';
 import { loadTrackCatalog } from './tracks/geojsonLoader';
 import { buildTrack } from './tracks/trackBuilder';
 import { loadCarConfig } from './garage/carConfig';
@@ -84,8 +83,6 @@ async function bootApp(): Promise<void> {
   progress(38, `${catalog.features.length} CIRCUITS · BUILDING TRACK LIBRARY…`);
   await nextPaint(40);
 
-  // Every car model is forged in code from keywords; no model download is needed.
-  const template: Group | null = null;
   progress(64, 'FORGING CAR MODELS FROM KEYWORDS · PREPARING STUDIO…');
   await nextPaint(30);
 
@@ -100,8 +97,8 @@ async function bootApp(): Promise<void> {
   }
 
   progress(76, 'WIRING GARAGE & RACE CONTROL…');
-  const homePreview = new GaragePreview(homeCanvas, config, template);
-  const garagePreview = new GaragePreview(garageCanvas, config, template);
+  const homePreview = new GaragePreview(homeCanvas, config);
+  const garagePreview = new GaragePreview(garageCanvas, config);
   const library = new TrackLibrary(catalog);
 
   let session: RaceSession | null = null;
@@ -227,7 +224,7 @@ async function bootApp(): Promise<void> {
     if (setupPreview) return setupPreview;
     const canvas = document.getElementById('race-car-canvas') as HTMLCanvasElement | null;
     if (!canvas) return null;
-    setupPreview = new GaragePreview(canvas, loadCarConfig(), template, { zoom: 1.3 });
+    setupPreview = new GaragePreview(canvas, loadCarConfig(), { zoom: 1.3 });
     return setupPreview;
   };
   const syncSetupPreview = (): void => {
@@ -359,7 +356,6 @@ async function bootApp(): Promise<void> {
             : undefined,
         onNextRound:
           selection.mode === 'championship' ? () => void advanceChampionship(selection) : undefined,
-        template,
         onExit: endRace,
         onCarFrame: selection.mode === 'party' ? (frame) => multiplayer.sendCarFrame(frame) : undefined,
       });

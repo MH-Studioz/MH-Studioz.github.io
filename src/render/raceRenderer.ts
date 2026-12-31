@@ -189,7 +189,6 @@ export class RaceRenderer {
     track: TrackData,
     playerConfig: CarConfig,
     aiConfigs: CarConfig[],
-    template: THREE.Group | null,
     weather: 'dry' | 'wet' = 'dry',
   ) {
     this.track = track;
@@ -261,11 +260,10 @@ export class RaceRenderer {
 
     this.rig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
 
-    // Player car first, then the AI field. Only the player gets the 1.2M-
-    // triangle scanned model; cloning it ten times was the single biggest
-    // frame-time cost in a full grid. AI use the lightweight procedural body.
-    this.visuals.push(new CarVisual(playerConfig, template));
-    for (const config of aiConfigs) this.visuals.push(new CarVisual(config, null, true));
+    // Player car first, then the AI field. AI cars use the low-detail forge
+    // body, because a full grid of full-detail cars is the biggest frame cost.
+    this.visuals.push(new CarVisual(playerConfig));
+    for (const config of aiConfigs) this.visuals.push(new CarVisual(config, true));
     this.visuals.forEach((visual, i) => {
       visual.group.userData.index = i;
       if (i > 0) {
@@ -439,7 +437,7 @@ export class RaceRenderer {
   addRemoteCar(id: string, config: CarConfig, slot = -1): void {
     if (this.remoteVisuals.has(id)) return;
     this.remoteBuffers.delete(id);
-    const visual = new CarVisual(config, null, true);
+    const visual = new CarVisual(config, true);
     visual.group.userData.remoteId = id;
     visual.group.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = false;
@@ -676,9 +674,9 @@ export class RaceRenderer {
     return this.rig.mode;
   }
 
-  createGhost(config: CarConfig, template: THREE.Group | null): void {
+  createGhost(config: CarConfig): void {
     this.removeGhost();
-    const ghost = new CarVisual(config, null, true);
+    const ghost = new CarVisual(config, true);
     ghost.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -828,7 +826,7 @@ export class RaceRenderer {
     for (const visual of this.remoteVisuals.values()) this.scene.remove(visual.group);
     this.remoteVisuals.clear();
     this.renderer.dispose();
-    // Geometry and the GLB template are shared across sessions; never dispose
+    // Shared geometry and materials are reused across sessions; never dispose
     // them here or a restart would render an empty car.
   }
 }

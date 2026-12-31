@@ -49,7 +49,6 @@ export interface RaceSessionOptions {
   flags?: boolean;
   /** Track limits rule. 'off' also switches off the jump-start rule. */
   trackLimits?: 'off' | 'lenient' | 'strict';
-  template: import('three').Group | null;
   onExit: () => void;
   /** Emits the local car pose for party races. */
   onCarFrame?: (frame: PartyCarFrame) => void;
@@ -199,7 +198,6 @@ export class RaceSession {
       opts.track,
       opts.playerConfig,
       aiConfigs,
-      opts.template,
       opts.weather,
     );
 
@@ -494,7 +492,7 @@ export class RaceSession {
       this.clock = 0;
       const record = getBestLap(this.opts.track.id, this.opts.playerConfig.carClass);
       this.ttBestLap = record?.time ?? 0;
-      this.renderer.createGhost(this.opts.playerConfig, this.opts.template);
+      this.renderer.createGhost(this.opts.playerConfig);
       // Replay the stored ghost straight away, so the target lap is on track
       // from the first lap instead of only after a session lap has been set.
       const savedGhost = getGhostLap(this.opts.track.id, this.opts.playerConfig.carClass);
