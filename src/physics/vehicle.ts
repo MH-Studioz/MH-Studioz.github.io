@@ -12,7 +12,7 @@ import {
   wrapU,
 } from '../tracks/trackMath';
 import { computeAero, type AeroState } from './aero';
-import { planarSteerAngle, planarSurface, stepPlanarAxles } from './planarModel';
+import { planarSteerAngle, planarSteerInputFor, planarSurface, stepPlanarAxles } from './planarModel';
 import { clampFrictionCircle, suspensionForce } from './raycastVehicle';
 import type { AssistSettings, SimSettings } from './settings';
 import {
@@ -1568,6 +1568,25 @@ export class RaceCar {
   /** Steering lock the car can actually use at its current speed, radians. */
   get maxSteerAngle(): number {
     return this.steerLimit;
+  }
+
+  /**
+   * Stick input (-1..1) that puts the front wheels at a wheel angle. In planar
+   * mode the stick is not proportional to lock past 78% travel, so controllers
+   * that think in wheel angle must invert the real mapping.
+   */
+  steerInputForAngle(angle: number): number {
+    const speedAbs = Math.abs(this.vx);
+    if (this.planar) {
+      const mechanical = (0.38 * this.spec.steerScale) / (1 + speedAbs * 0.045) + 0.05;
+      return planarSteerInputFor(angle, {
+        speed: speedAbs,
+        mechanical,
+        lateralAccel: this.muLat * GRAVITY,
+        wheelbase: this.spec.wheelbase,
+      });
+    }
+    return Math.max(-1, Math.min(1, angle / Math.max(0.02, this.steerLimit)));
   }
 
   /** Lateral acceleration the tyres can hold right now, m/s². */

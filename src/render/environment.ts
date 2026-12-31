@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createGravelTexture, createGrassTexture } from '../garage/liveryTextures';
+import { surfaceMaps, tiledSurface, type PbrSurface } from './surfaceTextures';
 import { inRangeWrap } from '../tracks/trackMath';
 import type { TrackData } from '../tracks/types';
 
@@ -101,7 +101,7 @@ function buildTerrainGround(
   track: TrackData,
   palette: Palette,
   terrain: TerrainField,
-  groundTex: THREE.CanvasTexture | null,
+  ground: PbrSurface | null,
 ): THREE.Mesh {
   const segments = 196;
   const span = 5200;
@@ -126,14 +126,13 @@ function buildTerrainGround(
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  if (groundTex) {
-    groundTex.repeat.set(palette === 'desert' ? 90 : 180, palette === 'desert' ? 90 : 180);
-    groundTex.anisotropy = 8;
-  }
   const mat = new THREE.MeshStandardMaterial({
-    map: groundTex,
+    map: ground?.map ?? null,
+    normalMap: ground?.normalMap ?? null,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: ground?.roughnessMap ?? null,
     vertexColors: true,
-    roughness: 0.98,
+    roughness: 1,
     metalness: 0.01,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -848,9 +847,14 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
   }
 
   // Ground: flat around the circuit, displaced into rolling hills farther out.
-  const groundTex = palette === 'desert' ? createGravelTexture() : palette === 'urban' ? null : createGrassTexture();
+  const groundMaps =
+    palette === 'desert'
+      ? tiledSurface(surfaceMaps('gravel'), 90)
+      : palette === 'urban'
+        ? null
+        : tiledSurface(surfaceMaps('grass'), 180);
   const terrain = makeTerrainField(track, palette);
-  group.add(buildTerrainGround(track, palette, terrain, groundTex));
+  group.add(buildTerrainGround(track, palette, terrain, groundMaps));
 
   addScenery(group, track, palette, (x, z) => terrain.heightAt(x, z));
   addGrandstands(group, track, makeCrowdTexture());

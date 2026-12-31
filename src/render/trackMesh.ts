@@ -4,22 +4,15 @@ import type { RacingLineMode } from '../physics/settings';
 import { gridSlotPose } from '../physics/vehicle';
 import { inRangeWrap, lateralOffset, sampleAtU, surfaceHeight } from '../tracks/trackMath';
 import type { TrackData, TrackSample } from '../tracks/types';
-import {
-  createAsphaltTexture,
-  createGravelTexture,
-  createGrassTexture,
-  createSignTexture,
-} from '../garage/liveryTextures';
+import { createSignTexture } from '../garage/liveryTextures';
+import { surfaceMaps } from './surfaceTextures';
 
-const ASPHALT_TEXTURE = createAsphaltTexture();
-const GRAVEL_TEXTURE = createGravelTexture();
-const GRASS_TEXTURE = createGrassTexture();
-// The camera looks a long way down the road at 300 km/h. Without anisotropic
-// filtering the asphalt and grass turn into a shimmering moiré at that angle.
-for (const texture of [ASPHALT_TEXTURE, GRAVEL_TEXTURE, GRASS_TEXTURE]) {
-  texture.anisotropy = 8;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-}
+// Shared procedural PBR sets: albedo, normal and roughness maps for every
+// track surface. Anisotropy, mip maps and wrapping are set once when built.
+const ASPHALT = surfaceMaps('asphalt');
+const GRASS = surfaceMaps('grass');
+const GRAVEL = surfaceMaps('gravel');
+const CONCRETE = surfaceMaps('concrete');
 
 function basisFor(sample: TrackSample): THREE.Matrix4 {
   return new THREE.Matrix4().makeBasis(sample.right, sample.up, sample.tangent);
@@ -60,7 +53,9 @@ function buildRibbon(
     const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, left).addScaledVector(s.up, lift);
     const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, right).addScaledVector(s.up, lift);
     positions.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
-    uvs.set([0, distance / uvScale, 1, distance / uvScale], i * 4);
+    // Both UV axes are in metres / uvScale, so a 7 m tile stays square across
+    // the road and along it instead of stretching one texture across the width.
+    uvs.set([left / uvScale, distance / uvScale, right / uvScale, distance / uvScale], i * 4);
     if (i < n) {
       const k = i * 2;
       indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
@@ -107,7 +102,7 @@ function buildApronRibbon(
     const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, lo).addScaledVector(s.up, lift);
     const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, hi).addScaledVector(s.up, lift);
     positions.set([a.x, a.y, a.z, b.x, b.y, b.z], k * 6);
-    uvs.set([0, distance / 8, 1, distance / 8], k * 4);
+    uvs.set([lo / 8, distance / 8, hi / 8, distance / 8], k * 4);
     if (k < count - 1) {
       const q = k * 2;
       indices.push(q, q + 2, q + 1, q + 1, q + 2, q + 3);
@@ -189,41 +184,131 @@ function buildKerbs(track: TrackData): THREE.Mesh {
   return mesh;
 }
 
-function buildBarriers(track: TrackData): THREE.Mesh {
+/** True when both ends of a barrier segment fall inside the pit-lane gap. */
+function barrierGap(track: TrackData, s: TrackSample, next: TrackSample, side: 1 | -1): boolean {
+  if (track.pitLane.length <= 1 || side !== track.pitSide) return false;
+  return (
+    inRangeWrap(s.u, track.pitEntryU, track.pitExitU) && inRangeWrap(next.u, track.pitEntryU, track.pitExitU)
+  );
+}
+
+interface BarrierBandOptions {
+  colors?: (i: number) => THREE.Color;
+  uvScale?: number;
+}
+
+/**
+ * One vertical band of a barrier wall (plinth, painted panel or top rail).
+ * Each quad takes its own sample's barrier offset at both ends: reusing the
+ * current sample's offset for the next vertex made the wall kink and fall
+ * short of the physics barrier wherever a gravel trap or a tapered section
+ * moved the wall out.
+ */
+function buildBarrierBand(
+  track: TrackData,
+  side: 1 | -1,
+  bottom: number,
+  top: number,
+  material: THREE.Material,
+  options?: BarrierBandOptions,
+): THREE.Mesh {
   const samples = track.samples;
   const n = samples.length;
   const positions: number[] = [];
+  const uvs: number[] = [];
   const colors: number[] = [];
-  const white = new THREE.Color('#e8e8e8');
-  const red = new THREE.Color('#c8102e');
-  const blue = new THREE.Color('#1f4fa3');
-  const pushQuad = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, color: THREE.Color) => {
-    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, b.x, b.y, b.z, d.x, d.y, d.z, c.x, c.y, c.z);
-    for (let k = 0; k < 6; k++) colors.push(color.r, color.g, color.b);
-  };
-  for (const side of [-1, 1] as const) {
-    for (let i = 0; i < n; i++) {
-      const s = samples[i];
-      const next = samples[(i + 1) % n];
-      const inPit = inRangeWrap(s.u, track.pitEntryU, track.pitExitU);
-      if (track.pitLane.length > 1 && side === track.pitSide && inPit) continue;
-      const offset = side * barrierAt(s, side);
-      const height = 1.15;
-      const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, offset);
-      const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, offset).addScaledVector(s.up, height);
-      const c = new THREE.Vector3().copy(next.pos).addScaledVector(next.right, offset);
-      const d = new THREE.Vector3().copy(next.pos).addScaledVector(next.right, offset).addScaledVector(next.up, height);
-      const band = Math.floor(i / 10) % 4;
-      const color = band === 0 ? red : band === 2 ? blue : white;
-      pushQuad(a, b, c, d, color);
+  const uvScale = options?.uvScale ?? 4;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const d = new THREE.Vector3();
+  const edge = (s: TrackSample, y: number, out: THREE.Vector3): THREE.Vector3 =>
+    out.copy(s.pos).addScaledVector(s.right, side * barrierAt(s, side)).addScaledVector(s.up, y);
+  let distance = 0;
+  for (let i = 0; i < n; i++) {
+    const s = samples[i];
+    const next = samples[(i + 1) % n];
+    const length = s.pos.distanceTo(next.pos);
+    if (barrierGap(track, s, next, side)) {
+      distance += length;
+      continue;
     }
+    edge(s, bottom, a);
+    edge(s, top, b);
+    edge(next, bottom, c);
+    edge(next, top, d);
+    const u0 = distance / uvScale;
+    const u1 = (distance + length) / uvScale;
+    const v1 = (top - bottom) / uvScale;
+    positions.push(
+      a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z,
+      b.x, b.y, b.z, d.x, d.y, d.z, c.x, c.y, c.z,
+    );
+    uvs.push(u0, 0, u0, v1, u1, 0, u0, v1, u1, v1, u1, 0);
+    if (options?.colors) {
+      const col = options.colors(i);
+      for (let k = 0; k < 6; k++) colors.push(col.r, col.g, col.b);
+    }
+    distance += length;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  if (options?.colors) geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.1, side: THREE.DoubleSide });
-  return new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+function buildBarriers(track: TrackData): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'barriers';
+  const white = new THREE.Color('#eceae5');
+  const red = new THREE.Color('#c8102e');
+  const blue = new THREE.Color('#1f4fa3');
+  const panelMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    normalMap: CONCRETE.normalMap,
+    roughnessMap: CONCRETE.roughnessMap,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughness: 0.92,
+    metalness: 0.08,
+    side: THREE.DoubleSide,
+  });
+  const plinthMat = new THREE.MeshStandardMaterial({
+    map: CONCRETE.map,
+    normalMap: CONCRETE.normalMap,
+    roughnessMap: CONCRETE.roughnessMap,
+    color: '#b9bbbd',
+    roughness: 1.0,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const railMat = new THREE.MeshStandardMaterial({
+    color: '#464d57',
+    normalMap: CONCRETE.normalMap,
+    roughnessMap: CONCRETE.roughnessMap,
+    roughness: 0.62,
+    metalness: 0.72,
+    side: THREE.DoubleSide,
+  });
+  // Concrete plinth, painted safety panel and a steel top rail. The old wall
+  // was one flat coloured quad with no footing and no top edge.
+  for (const side of [-1, 1] as const) {
+    group.add(buildBarrierBand(track, side, 0, 0.22, plinthMat, { uvScale: 2 }));
+    group.add(
+      buildBarrierBand(track, side, 0.22, 1.12, panelMat, {
+        uvScale: 2.4,
+        colors: (i) => {
+          const band = Math.floor(i / 10) % 4;
+          return band === 0 ? red : band === 2 ? blue : white;
+        },
+      }),
+    );
+    group.add(buildBarrierBand(track, side, 1.12, 1.24, railMat, { uvScale: 2 }));
+  }
+  return group;
 }
 
 function smoothstep(t: number): number {
@@ -256,7 +341,7 @@ function buildPitLane(track: TrackData): THREE.Group {
     const a = inner;
     const b = outer;
     positions.push(a.x, a.y + 0.03, a.z, b.x, b.y + 0.03, b.z);
-    uvs.push(0, i / 4, 1, i / 4);
+    uvs.push(0, (i * 4) / 6, (width + 5 * flare) / 6, (i * 4) / 6);
     if (i < pts.length - 1) {
       const k = i * 2;
       indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
@@ -272,13 +357,72 @@ function buildPitLane(track: TrackData): THREE.Group {
   group.add(
     new THREE.Mesh(
       geo,
-      new THREE.MeshStandardMaterial({ map: ASPHALT_TEXTURE, roughness: 0.92, side: THREE.DoubleSide }),
+      new THREE.MeshStandardMaterial({
+        map: ASPHALT.map,
+        normalMap: ASPHALT.normalMap,
+        roughnessMap: ASPHALT.roughnessMap,
+        color: '#c9cdd2',
+        roughness: 0.95,
+        metalness: 0.03,
+        side: THREE.DoubleSide,
+      }),
     ),
   );
 
-  // Pit wall, garages and a lit pit box marker.
+  // Pit wall: a continuous concrete wall on the track side of the lane, with
+  // gaps at the entry and the exit. The old version was a 34 m box floating at
+  // the box, so most of the lane had no wall at all.
+  const innerPts: THREE.Vector3[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const cur = pts[i];
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(pts.length - 1, i + 1)];
+    const tangent = new THREE.Vector3().subVectors(next, prev).setY(0).normalize();
+    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), tangent).normalize();
+    innerPts.push(new THREE.Vector3().copy(cur).addScaledVector(right, -track.pitSide * (width / 2 + 0.1)));
+  }
+  {
+    const wallPositions: number[] = [];
+    const wallUvs: number[] = [];
+    const wallHeight = 1.05;
+    const from = 2;
+    const to = Math.max(from + 2, innerPts.length - 8);
+    let along = 0;
+    for (let i = from; i < to; i++) {
+      const p0 = innerPts[i];
+      const p1 = innerPts[i + 1];
+      const seg = p0.distanceTo(p1);
+      const u0 = along / 3;
+      const u1 = (along + seg) / 3;
+      wallPositions.push(
+        p0.x, p0.y, p0.z, p0.x, p0.y + wallHeight, p0.z, p1.x, p1.y, p1.z,
+        p0.x, p0.y + wallHeight, p0.z, p1.x, p1.y + wallHeight, p1.z, p1.x, p1.y, p1.z,
+      );
+      wallUvs.push(u0, 0, u0, 0.35, u1, 0, u0, 0.35, u1, 0.35, u1, 0);
+      along += seg;
+    }
+    const wallGeo = new THREE.BufferGeometry();
+    wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPositions, 3));
+    wallGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wallUvs, 2));
+    wallGeo.computeVertexNormals();
+    const pitWall = new THREE.Mesh(
+      wallGeo,
+      new THREE.MeshStandardMaterial({
+        map: CONCRETE.map,
+        normalMap: CONCRETE.normalMap,
+        roughnessMap: CONCRETE.roughnessMap,
+        color: '#e4e6e8',
+        roughness: 0.96,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+      }),
+    );
+    pitWall.receiveShadow = true;
+    group.add(pitWall);
+  }
+
+  // Garages and a lit pit box marker.
   const boxSample = track.samples[Math.round(track.pitBoxU * track.samples.length) % track.samples.length];
-  const wallMat = new THREE.MeshStandardMaterial({ color: '#cfd2d6', roughness: 0.55, metalness: 0.2 });
   const darkMat = new THREE.MeshStandardMaterial({ color: '#1a1e26', roughness: 0.4, metalness: 0.35 });
   // Everything here is mirrored onto the side the lane actually runs on.
   const side = track.pitSide;
@@ -298,11 +442,6 @@ function buildPitLane(track: TrackData): THREE.Group {
   garageGroup.add(roofLine);
   group.add(garageGroup);
 
-  const wall = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.0, 34), wallMat);
-  wall.position.copy(boxSample.pos).addScaledVector(boxSample.right, side * (track.width / 2 + 8.4));
-  wall.quaternion.setFromRotationMatrix(basisFor(boxSample));
-  wall.position.y += 0.5;
-  group.add(wall);
   const pitSign = makeBoard('PIT', '#e10600', '#ffffff');
   pitSign.scale.setScalar(0.7);
   placeOnTrack(pitSign, boxSample, side * (track.width / 2 + 10.5), 2.2);
@@ -417,7 +556,10 @@ function addBrakingBoards(group: THREE.Group, track: TrackData): void {
       const idx = (corner.index - back + track.samples.length) % track.samples.length;
       const sample = track.samples[idx];
       const board = makeBoard(String(distance), distance === 100 ? '#e10600' : '#f8f8f8', distance === 100 ? '#ffffff' : '#0a0b0d');
-      const side = corner.direction;
+      let side: 1 | -1 = corner.direction;
+      if (track.pitLane.length > 1 && side === track.pitSide && inRangeWrap(sample.u, track.pitEntryU, track.pitExitU)) {
+        side = side === 1 ? -1 : 1;
+      }
       placeOnTrack(board, sample, side * offsetFor(sample), 0);
       board.scale.setScalar(distance === 100 ? 0.9 : 0.8);
       group.add(board);
@@ -430,7 +572,13 @@ function addDrsBoards(group: THREE.Group, track: TrackData): void {
     const idx = Math.round(zone.start * track.samples.length) % track.samples.length;
     const sample = track.samples[idx];
     const board = makeBoard('DRS', '#0b1f3a', '#38e8ff');
-    placeOnTrack(board, sample, sample.width / 2 + 2.8, 0);
+    // Keep the board off the pit lane: on the pit side it would stand in the
+    // lane or on top of the pit wall.
+    let side: 1 | -1 = 1;
+    if (track.pitLane.length > 1 && side === track.pitSide && inRangeWrap(sample.u, track.pitEntryU, track.pitExitU)) {
+      side = -1;
+    }
+    placeOnTrack(board, sample, side * (sample.width / 2 + 2.8), 0);
     group.add(board);
     // Painted DRS line across the asphalt.
     const line = new THREE.Mesh(
@@ -536,7 +684,7 @@ function addTracksideDecor(group: THREE.Group, track: TrackData, windFlags: THRE
     const sample = samples[Math.round(((i + 0.45) / 14) * n) % n];
     const side = i % 2 === 0 ? 1 : -1;
     const flag = new THREE.Group();
-    placeOnTrack(flag, sample, side * (sample.width / 2 + 8.2), 0);
+    placeOnTrack(flag, sample, side * (barrierAt(sample, side) + 1.3), 0);
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 5.2, 6), poleMat);
     mast.position.y = 2.6;
     flag.add(mast);
@@ -551,7 +699,7 @@ function addTracksideDecor(group: THREE.Group, track: TrackData, windFlags: THRE
     const sample = samples[Math.round(u * n) % n];
     const side = index % 2 === 0 ? 1 : -1;
     const crane = new THREE.Group();
-    placeOnTrack(crane, sample, side * (sample.width / 2 + 13), 0);
+    placeOnTrack(crane, sample, side * (barrierAt(sample, side) + 9.5), 0);
     const tower = new THREE.Mesh(new THREE.BoxGeometry(0.35, 8.5, 0.35), poleMat);
     tower.position.y = 4.25;
     crane.add(tower);
@@ -569,7 +717,7 @@ function addTracksideDecor(group: THREE.Group, track: TrackData, windFlags: THRE
     const sample = samples[Math.round(u * n) % n];
     const side = index === 0 ? 1 : -1;
     const awning = new THREE.Group();
-    placeOnTrack(awning, sample, side * (sample.width / 2 + 17), 0);
+    placeOnTrack(awning, sample, side * (barrierAt(sample, side) + 15), 0);
     const base = new THREE.Mesh(
       new THREE.BoxGeometry(10, 2.4, 14),
       new THREE.MeshStandardMaterial({ color: '#d4d8dc', roughness: 0.7, metalness: 0.1 }),
@@ -593,8 +741,15 @@ function addTracksideDecor(group: THREE.Group, track: TrackData, windFlags: THRE
   const dummy = new THREE.Object3D();
   for (let i = 0; i < markerCount; i++) {
     const sample = samples[Math.round((i / markerCount) * n) % n];
-    const side = i % 2 === 0 ? 1 : -1;
-    const p = new THREE.Vector3().copy(sample.pos).addScaledVector(sample.right, side * (sample.width / 2 + 6.7));
+    const side: 1 | -1 = i % 2 === 0 ? 1 : -1;
+    // Stand just behind the wall; on the pit side inside the pit lane zone the
+    // old width-based offset put the post in the middle of the lane.
+    const inPitLane =
+      track.pitLane.length > 1 &&
+      side === track.pitSide &&
+      inRangeWrap(sample.u, track.pitEntryU, track.pitExitU);
+    const markerLateral = inPitLane ? sample.width / 2 + 11.5 : barrierAt(sample, side) + 0.55;
+    const p = new THREE.Vector3().copy(sample.pos).addScaledVector(sample.right, side * markerLateral);
     dummy.position.set(p.x, p.y + 0.4, p.z);
     dummy.rotation.set(0, Math.atan2(sample.tangent.x, sample.tangent.z), 0);
     dummy.updateMatrix();
@@ -668,8 +823,10 @@ function buildTerrain(track: TrackData): THREE.Mesh {
   const rows = n + 1;
   for (const side of [-1, 1]) {
     const base = positions.length / 3;
+    let along = 0;
     for (let i = 0; i < rows; i++) {
       const s = samples[i % n];
+      if (i > 0) along += samples[(i - 1 + n) % n].pos.distanceTo(s.pos);
       for (let c = 0; c < columns.length; c++) {
         const lateral = side * (s.width / 2 + 3.05 + columns[c]);
         const t = c / (columns.length - 1);
@@ -682,10 +839,14 @@ function buildTerrain(track: TrackData): THREE.Mesh {
           s.pos.z + s.right.z * lateral,
         );
         noiseAt.push(noise);
-        uvs.push((i / n) * 18, t * 5);
-        const shade = 0.78 + Math.sin(i * 0.19 + c) * 0.07 + t * 0.04;
-        if (track.surface === 'gravel') color.setRGB(0.56 * shade, 0.45 * shade, 0.3 * shade);
-        else color.setRGB(0.42 * shade, 0.53 * shade, 0.28 * shade);
+        // UVs in 10 m tiles along the lap and across it: the old i/n * 18
+        // stretched one grass tile along 300 m of track.
+        uvs.push(along / 10, lateral / 10);
+        // The map now carries the surface colour, so vertex colour is a soft
+        // light/dark tint instead of a second green or tan multiplying it.
+        const shade = 0.86 + Math.sin(i * 0.19 + c) * 0.07 + t * 0.04;
+        if (track.surface === 'gravel') color.setRGB(0.95 * shade, 0.9 * shade, 0.82 * shade);
+        else color.setRGB(0.82 * shade, 0.94 * shade, 0.78 * shade);
         colors.push(color.r, color.g, color.b);
         if (i < rows - 1 && c < columns.length - 1) {
           const k = base + i * columns.length + c;
@@ -739,7 +900,10 @@ function buildTerrain(track: TrackData): THREE.Mesh {
     } else {
       const t = Math.min(1, (dist - lip) / 120);
       const ease = t * t * (3 - 2 * t);
-      y = surface * (1 - ease) - 0.025 * ease + noiseAt[v] * ease;
+      // Fade the rolling noise out by the outer edge and meet the wider
+      // terrain at -0.06 m, so the ribbon no longer ends in a ridge or a hole.
+      const hillFade = 1 - smoothstep(Math.min(1, Math.max(0, (t - 0.55) / 0.45)));
+      y = surface * (1 - ease) - 0.06 * ease + noiseAt[v] * ease * hillFade;
     }
     positions[v * 3 + 1] = y;
   }
@@ -767,8 +931,12 @@ function buildTerrain(track: TrackData): THREE.Mesh {
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  const maps = track.surface === 'gravel' ? GRAVEL : GRASS;
   const mat = new THREE.MeshStandardMaterial({
-    map: track.surface === 'gravel' ? GRAVEL_TEXTURE : GRASS_TEXTURE,
+    map: maps.map,
+    normalMap: maps.normalMap,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughnessMap: maps.roughnessMap,
     vertexColors: true,
     roughness: 1,
     metalness: 0,
@@ -849,7 +1017,7 @@ function buildMarshalPosts(track: TrackData, windFlags: THREE.MeshStandardMateri
     const sample = track.samples[corner.index];
     const side = corner.direction;
     const post = new THREE.Group();
-    placeOnTrack(post, sample, side * (sample.width / 2 + 8.4), 0);
+    placeOnTrack(post, sample, side * (barrierAt(sample, side) + 1.9), 0);
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.2, 6), postMat);
     mast.position.y = 2.1;
     post.add(mast);
@@ -869,10 +1037,13 @@ function buildSponsorBoards(track: TrackData): THREE.Group {
   const texts = ['GP 2026', 'GRID', 'PULSE', 'NITRO', 'VELOCITY', 'RACE'];
   for (let i = 0; i < 12; i++) {
     const sample = track.samples[Math.round(((i + 0.5) / 12) * track.samples.length) % track.samples.length];
-    const side = i % 2 === 0 ? 1 : -1;
+    let side: 1 | -1 = i % 2 === 0 ? 1 : -1;
+    if (track.pitLane.length > 1 && side === track.pitSide && inRangeWrap(sample.u, track.pitEntryU, track.pitExitU)) {
+      side = side === 1 ? -1 : 1;
+    }
     const board = makeBoard(texts[i % texts.length], i % 3 === 0 ? '#e10600' : '#16202c', i % 3 === 0 ? '#ffffff' : '#8fe8ff');
     board.scale.setScalar(1.35);
-    placeOnTrack(board, sample, side * (barrierAt(sample, side as 1 | -1) + 1.8), 0);
+    placeOnTrack(board, sample, side * (barrierAt(sample, side) + 1.8), 0);
     group.add(board);
   }
   return group;
@@ -955,11 +1126,16 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   const windFlags: THREE.MeshStandardMaterial[] = [];
   (group.userData as { windFlags?: THREE.MeshStandardMaterial[] }).windFlags = windFlags;
 
+  const roadMaps = track.surface === 'gravel' ? GRAVEL : ASPHALT;
+  const roadNormal = track.surface === 'gravel' ? 1.25 : 0.85;
   const asphalt = new THREE.MeshStandardMaterial({
-    map: track.surface === 'gravel' ? GRAVEL_TEXTURE : ASPHALT_TEXTURE,
+    map: roadMaps.map,
+    normalMap: roadMaps.normalMap,
+    normalScale: new THREE.Vector2(roadNormal, roadNormal),
+    roughnessMap: roadMaps.roughnessMap,
     color: wet ? '#8b9198' : track.night ? '#8d9096' : '#ffffff',
-    roughness: track.surface === 'gravel' ? 0.99 : wet ? 0.58 : 0.93,
-    metalness: 0.02,
+    roughness: track.surface === 'gravel' ? 1.0 : wet ? 0.62 : 1.0,
+    metalness: wet ? 0.06 : 0.02,
     // A few circuit polygons reverse their sample winding through the start
     // loop. A single-sided ribbon then vanishes there and the car looks like it
     // is parked on the grass; the road is a flat surface, so draw both faces.
@@ -973,14 +1149,21 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
   const street = track.runoff < 4.5;
   const runoffMat = street
     ? new THREE.MeshStandardMaterial({
-        color: track.night ? '#3f4349' : '#4a4e55',
+        map: ASPHALT.map,
+        normalMap: ASPHALT.normalMap,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        roughnessMap: ASPHALT.roughnessMap,
+        color: track.night ? '#565b63' : '#787e88',
         roughness: 0.96,
         metalness: 0.02,
       })
     : new THREE.MeshStandardMaterial({
-        map: GRAVEL_TEXTURE,
-        color: track.night ? '#6b6d70' : '#c7bda9',
-        roughness: 0.99,
+        map: GRAVEL.map,
+        normalMap: GRAVEL.normalMap,
+        normalScale: new THREE.Vector2(1.2, 1.2),
+        roughnessMap: GRAVEL.roughnessMap,
+        color: track.night ? '#6b6d70' : '#e9e2d6',
+        roughness: 1.0,
       });
   const trapRuns = { left: runoffRuns(track, -1), right: runoffRuns(track, 1) };
   if (trapRuns.left.length === 0 && trapRuns.right.length === 0) {
@@ -1007,8 +1190,11 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
     // Keeping one continuous apron meant Monza was ringed with tan all lap, so
     // the five traps did not read as traps at all.
     const vergeMat = new THREE.MeshStandardMaterial({
-      map: GRASS_TEXTURE,
-      color: '#7c8a5e',
+      map: GRASS.map,
+      normalMap: GRASS.normalMap,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      roughnessMap: GRASS.roughnessMap,
+      color: '#e6f0d6',
       roughness: 1,
       metalness: 0,
     });

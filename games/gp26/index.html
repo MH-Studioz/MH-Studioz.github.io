@@ -378,8 +378,21 @@
         </aside>
 
         <div class="telemetry" id="telemetry">
-          <div class="tel-speed"><span id="tel-speed">0</span><small>KM/H</small><div class="tel-speed-bar"><i id="speed-fill"></i></div></div>
-          <div class="tel-gear"><span id="tel-gear">1</span><small>GEAR</small></div>
+          <div class="tel-cluster">
+            <svg class="tel-arc" viewBox="0 0 200 112" aria-hidden="true">
+              <defs>
+                <linearGradient id="speed-arc-grad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0" stop-color="#46dcff" />
+                  <stop offset="0.55" stop-color="#d6ff3f" />
+                  <stop offset="1" stop-color="#ff2b1c" />
+                </linearGradient>
+              </defs>
+              <path class="tel-arc-track" d="M 16 100 A 84 84 0 0 1 184 100" />
+              <path id="speed-arc" class="tel-arc-fill" d="M 16 100 A 84 84 0 0 1 184 100" />
+            </svg>
+            <div class="tel-speed"><span id="tel-speed">0</span><small>KM/H</small></div>
+            <div class="tel-gear"><span id="tel-gear">1</span><small>GEAR</small></div>
+          </div>
           <div class="tel-rpm">
             <div class="rpm-leds" id="rpm-leds"></div>
             <div class="tel-bars">

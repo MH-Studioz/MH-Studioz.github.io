@@ -1,6 +1,6 @@
 import './style.css';
 import './shell.css';
-import './ui-refresh.css';
+import './ui-overhaul.css';
 import type { Group } from 'three';
 import { loadTrackCatalog } from './tracks/geojsonLoader';
 import { buildTrack } from './tracks/trackBuilder';

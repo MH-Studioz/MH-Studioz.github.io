@@ -167,22 +167,7 @@ export class AIDriver {
       else this.laneSpacing = Math.max(1, car.track.length / 1000);
     }
     const surface = car.track.surface === 'gravel' ? 0.82 : 1;
-    // The 1.42 allowance covers the tyre peak plus the downforce the closed and
-    // open-wheel classes carry. A kart has no wing at all, so that factor made
-    // every kart corner target 19% too fast: it arrived at the Monza chicanes
-    // over the limit and slid into the gravel.
-    // The planar model has no separate mechanical-grip multiplier and peaks at
-    // a lower effective mu than the raycast sim. Planning on the sim's 1.42
-    // made the v3 AI arrive at every corner over the limit, run out of steering
-    // lock and drive into the grass.
-    const tyrePeak = car.planar
-      ? 1.05
-      : carClass === 'kart'
-        ? 1.0
-        : carClass === 'truck'
-          ? 1.15
-          : 1.42;
-    this.latMu = CAR_CLASSES[carClass].grip * tyrePeak * surface * (1 - car.wetness * 0.16);
+    this.latMu = CAR_CLASSES[carClass].grip * this.tyrePeak() * surface * (1 - car.wetness * 0.16);
     const aero = computeAero(
       {
         aeroPackage: car.config.livery.aero,
@@ -232,6 +217,23 @@ export class AIDriver {
     this.linePid.d = 0.8;
   }
 
+  /**
+   * How much of the tyre's peak mu the speed profile plans with. The planar
+   * model runs the real compound mu (about 1.6-1.9 g before downforce), so
+   * planning on 1.05 g made the AI corner at little over half the grip the car
+   * had: every lap was slow and the field queued instead of racing. The planar
+   * car carries its downforce inside muLat, so its cornering reserve is smaller
+   * than the sim's: 1.55 put corner targets at ~90% of the real grip and the
+   * field ran wide on entry, and 1.26 was still too much for Monaco's slow
+   * corners. 1.16 plans about two thirds of the real grip: the Monza lap drops
+   * from ~103 s to ~97 s and the field keeps its wheels on the road.
+   */
+  private tyrePeak(): number {
+    if (this.car.planar) return 1.16;
+    const carClass = this.car.config.carClass;
+    return carClass === 'kart' ? 1.0 : carClass === 'truck' ? 1.15 : 1.42;
+  }
+
   /** Downforce-assisted lateral acceleration at a given speed, m/s². */
   private gripAt(v: number): number {
     const q = 0.5 * AIR_DENSITY * v * v;
@@ -264,12 +266,14 @@ export class AIDriver {
         const next = (i + 1) % n;
         const vNext = profile[next];
         const q = 0.5 * AIR_DENSITY * vNext * vNext;
-        const tyreDecel =
-          this.latMu * (GRAVITY + (q * this.cla) / this.mass) * 0.94 + (q * this.cda) / this.mass;
+        // The friction circle already reserves grip for cornering, so a little
+        // more of the same grip is fair for straight-line braking.
+        const tyreDecel = this.gripAt(vNext) * 1.05;
         // Do not plan on more braking than the car can actually use. A kart's
         // nominal brake figure is well above what its small tyres can put down,
-        // so the old profile only started braking at the corner.
-        const decel = Math.min(tyreDecel, classBrake * 0.6);
+        // so the old profile only started braking at the corner; the 0.55 cap
+        // keeps the plan inside what the brakes and tyres deliver together.
+        const decel = Math.min(tyreDecel, classBrake * 0.55);
         const limit = Math.sqrt(vNext * vNext + 2 * Math.max(4, decel) * ds);
         if (profile[i] > limit) profile[i] = limit;
       }
@@ -330,14 +334,7 @@ export class AIDriver {
     const carClass = this.car.config.carClass;
     this.classPace = 1 - w * 0.08;
     const surface = this.track.surface === 'gravel' ? 0.82 : 1;
-    const tyrePeak = this.car.planar
-      ? 1.05
-      : carClass === 'kart'
-        ? 1.0
-        : carClass === 'truck'
-          ? 1.15
-          : 1.42;
-    this.latMu = CAR_CLASSES[carClass].grip * tyrePeak * surface * (1 - w * 0.16);
+    this.latMu = CAR_CLASSES[carClass].grip * this.tyrePeak() * surface * (1 - w * 0.16);
     this.profile = this.buildProfile();
   }
 
@@ -404,7 +401,11 @@ export class AIDriver {
     // parked in the gravel. Advance them on every physics step.
     this.reverseCooldown = Math.max(0, this.reverseCooldown - dt);
     this.offTimer = car.offTrack ? this.offTimer + dt : 0;
-    this.beachedTimer = car.offTrack && speed < 4 ? this.beachedTimer + dt : 0;
+    // A car crawling at walking pace in a gravel trap is beached. The old
+    // 4 km/h limit missed cars that rocked between forward and reverse at
+    // 4-8 km/h forever, so they never reached the marshal reset. Anything
+    // under 14 km/h off the road for a few seconds gets recovered.
+    this.beachedTimer = car.offTrack && speed < 14 ? this.beachedTimer + dt : 0;
     // A standing start is not a stuck car: every grid box waits up to a second
     // for its reaction time before the throttle opens. With the timers now on
     // real seconds, counting that hold put the slowest starters straight into
@@ -459,11 +460,11 @@ export class AIDriver {
       return this.cachedInput;
     }
 
-    if (this.beachedTimer > 6) {
+    if (this.beachedTimer > 4.5) {
       // A car wedged between the grass and a pit wall can rock between forward
-      // and reverse until the race ends. Six seconds is long enough for the
-      // normal recovery to work; after that, put it back on the road the way a
-      // marshal would, instead of leaving it parked for the rest of the race.
+      // and reverse until the race ends. Four and a half seconds is long enough
+      // for the normal recovery to work; after that, put it back on the road the
+      // way a marshal would, instead of leaving it parked for the rest of the race.
       this.beachedTimer = 0;
       this.state = 'race';
       this.reverseTimer = 0;
@@ -552,7 +553,10 @@ export class AIDriver {
         closestForward > car.collisionHalfLength * 0.7;
       if (sameLane && closest < 30) {
         const bumperGap = closest - car.collisionHalfLength - closing.collisionHalfLength;
-        const followLimit = closing.speed + Math.max(0, bumperGap - 2.5) * 0.9;
+        // A stopped car ahead is passed, not queued behind: keep enough speed
+        // to steer around it instead of matching its zero speed.
+        const leaderSpeed = closing.speed < 4.5 ? 5.5 : closing.speed;
+        const followLimit = leaderSpeed + Math.max(0, bumperGap - 2.5) * 0.9;
         targetSpeed = Math.min(targetSpeed, Math.max(5, followLimit));
       }
     }
@@ -580,11 +584,15 @@ export class AIDriver {
       // car tried to out-brake the one ahead, fanning four-wide and putting
       // half the field in the gravel. Queue up and follow until the corner is
       // done.
-      const inBrakeZone = targetSpeed < 50;
+      // A car that has almost stopped in a corner is an obstacle, not a
+      // reason to queue: let followers steer around it even in a braking zone,
+      // or a single stalled car causes a full-course traffic jam.
+      const stalledAhead = closing.speed < 4.5 && closest < 18;
+      const inBrakeZone = targetSpeed < 50 && !stalledAhead;
       const wantPass =
         !holdingGridLane &&
         !inBrakeZone &&
-        (closingSpeed > 1.5 || (closest < 10 && closingSpeed > 0.5));
+        (closingSpeed > 1.5 || (closest < 10 && closingSpeed > 0.5) || stalledAhead);
       if (wantPass) {
         // Move just far enough to clear the car ahead. Prefer the side the
         // passer is already on: crossing the other car's nose at 220 km/h was
@@ -666,7 +674,7 @@ export class AIDriver {
     // exit. Every lap left the road for about 4 s, always at the same corners.
     // At 9 + 0.30 v the car holds the line and is faster everywhere: Monaco
     // 3 s a lap quicker, and no off-track time at Marina Bay or COTA either.
-    const aheadDist = clamp(9 + speed * 0.3, 9, 38);
+    const aheadDist = clamp(8 + speed * 0.28, 8, 34);
     const aimIndex = (index + Math.max(2, Math.round(aheadDist / ds))) % n;
     const aim = track.samples[aimIndex];
     // At walking pace the car should not lunge at a line that is several metres
@@ -721,10 +729,16 @@ export class AIDriver {
 
     if (speed >= 6) {
       // Rotational velocity control: drive the yaw rate the corner asks for.
+      // Curvature is stored unsigned, so the corner's turn sign must be
+      // applied: without it every left-hander read as a right-hander and the
+      // feedback term steered out of the corner. The gain is in radians of
+      // wheel angle and also damps pure-pursuit overshoot in slow chicanes.
       const omegaIndex = (index + Math.max(1, Math.round((3 + speed * 0.12) / ds))) % n;
-      const avgCurvature = (car.sample.curvature + track.samples[omegaIndex].curvature) / 2;
-      const omega = speed * avgCurvature;
-      steerAngle += 0.08 * (omega - car.yawRate) * 0.55;
+      const here = track.samples[index];
+      const ahead = track.samples[omegaIndex];
+      const signedK = (-here.turnSign * here.curvature - ahead.turnSign * ahead.curvature) / 2;
+      const omega = speed * signedK;
+      steerAngle += 0.38 * (omega - car.yawRate);
       // Offset from the line, through simplix's P/D line controller. The
       // error is normalised to half a road width: feeding metres straight into
       // a D gain of 12 at 30 Hz commanded half a turn of lock on a straight.
@@ -744,10 +758,15 @@ export class AIDriver {
       avoid: this.avoidOffset,
     };
 
-    // The planar model maps stick to wheel angle linearly, so the command
-    // reaches the angle this controller asked for without any exponent fix.
-    let steer = clamp(steerAngle / Math.max(0.02, car.maxSteerAngle), -1, 1);
-    this.steerOutput += clamp(steer - this.steerOutput, -0.16, 0.16);
+    // Never ask for more lock than the tyres can hold: the past-grip tail at
+    // full stick only scrubs the front tyres and starts the low-speed wobble
+    // that ended in the gravel.
+    steerAngle = clamp(steerAngle, -car.maxSteerAngle, car.maxSteerAngle);
+    // Invert the car's own stick-to-wheel-angle map (grip-scaled in planar
+    // mode, linear lock in the sim), so the front wheels reach the angle the
+    // controller asked for instead of overshooting in the full-lock tail.
+    let steer = clamp(car.steerInputForAngle(steerAngle), -1, 1);
+    this.steerOutput += clamp(steer - this.steerOutput, -0.11, 0.11);
     steer = this.steerOutput;
 
     // ------- brake controller (simplix BrakingForceController) ------------
@@ -974,9 +993,11 @@ export class AIDriver {
     const wheelbase = CAR_CLASSES[car.config.carClass].wheelbase;
     let steerAngle = Math.atan((wheelbase * 2 * Math.sin(headingError)) / aimDistance);
     if (speed >= 4) {
-      steerAngle += 0.08 * (speed * car.sample.curvature - car.yawRate) * 0.55;
+      const signedK = -car.sample.turnSign * car.sample.curvature;
+      steerAngle += 0.22 * (speed * signedK - car.yawRate);
     }
-    let steer = clamp(steerAngle / Math.max(0.02, car.maxSteerAngle), -1, 1);
+    steerAngle = clamp(steerAngle, -car.maxSteerAngle, car.maxSteerAngle);
+    let steer = clamp(car.steerInputForAngle(steerAngle), -1, 1);
     this.steerOutput += clamp(steer - this.steerOutput, -0.16, 0.16);
     steer = this.steerOutput;
     this.debug = {

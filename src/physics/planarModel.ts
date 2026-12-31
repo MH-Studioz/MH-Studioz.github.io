@@ -75,6 +75,39 @@ export function planarSteerAngle(opts: PlanarSteerOptions): number {
   return opts.input * max;
 }
 
+/**
+ * Inverse of `planarSteerAngle`: the stick (-1..1) that places the front
+ * wheels at `angle`. Controllers that work in wheel angle (the AI) use this so
+ * the past-grip tail at the end of the travel does not add lock they did not
+ * ask for.
+ */
+export function planarSteerInputFor(angle: number, opts: Omit<PlanarSteerOptions, 'input'>): number {
+  if (Math.abs(angle) < 1e-5) return 0;
+  const v2 = Math.max(25, opts.speed * opts.speed);
+  const gripAngle = Math.atan((opts.wheelbase * opts.lateralAccel * (opts.authority ?? 1)) / v2);
+  if (gripAngle < 1e-5) return angle < 0 ? -1 : 1;
+  const a = Math.abs(angle);
+  const fullAngle = Math.min(opts.mechanical, gripAngle * 1.6);
+  let input: number;
+  if (a <= 0.78 * gripAngle) {
+    // Linear part of the travel: angle = input * min(mechanical, gripAngle).
+    input = a / Math.max(1e-5, Math.min(opts.mechanical, gripAngle));
+  } else if (a >= fullAngle) {
+    input = 1;
+  } else {
+    let lo = 0.78;
+    let hi = 1;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      const max = Math.min(opts.mechanical, gripAngle * (1 + 0.6 * ((mid - 0.78) / 0.22)));
+      if (mid * max < a) lo = mid;
+      else hi = mid;
+    }
+    input = (lo + hi) / 2;
+  }
+  return angle < 0 ? -input : input;
+}
+
 export interface PlanarAxleInput {
   /** Forward speed, m/s (signed). */
   vLong: number;

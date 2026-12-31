@@ -44,7 +44,8 @@ function byId<T extends HTMLElement>(id: string): T {
 export class HUD {
   private root = byId('hud');
   private speed = byId('tel-speed');
-  private speedFill = byId('speed-fill');
+  private speedArc = document.getElementById('speed-arc') as SVGPathElement | null;
+  private static readonly SPEED_ARC_LEN = Math.PI * 84;
   private gear = byId('tel-gear');
   private rpmLeds = byId('rpm-leds');
   private ersFill = byId('ers-fill');
@@ -204,7 +205,10 @@ export class HUD {
 
   update(telemetry: VehicleTelemetry, session: SessionSnapshot, timings: TimingEntry[]): void {
     this.speed.textContent = String(Math.round(telemetry.speedKmh));
-    this.speedFill.style.width = `${Math.min(100, Math.max(0, telemetry.speedKmh / 3.6))}%`;
+    const speedRatio = Math.max(0, Math.min(1, telemetry.speedKmh / 360));
+    if (this.speedArc) {
+      this.speedArc.style.strokeDashoffset = String(HUD.SPEED_ARC_LEN * (1 - speedRatio));
+    }
     this.gear.textContent = String(telemetry.gear);
     // Glanceable cues: amber speed when the tyres slide, white gear when the
     // engine is on the shift light.
