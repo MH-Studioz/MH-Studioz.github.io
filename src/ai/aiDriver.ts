@@ -744,13 +744,9 @@ export class AIDriver {
       avoid: this.avoidOffset,
     };
 
+    // The planar model maps stick to wheel angle linearly, so the command
+    // reaches the angle this controller asked for without any exponent fix.
     let steer = clamp(steerAngle / Math.max(0.02, car.maxSteerAngle), -1, 1);
-    if (car.planar) {
-      // The planar model shapes the stick with input^1.15. Undo that here so the
-      // wheel reaches the angle this controller asked for instead of running
-      // ~15% short and washing wide through every corner.
-      steer = Math.sign(steer) * Math.pow(Math.abs(steer), 1 / 1.15);
-    }
     this.steerOutput += clamp(steer - this.steerOutput, -0.16, 0.16);
     steer = this.steerOutput;
 
@@ -981,9 +977,6 @@ export class AIDriver {
       steerAngle += 0.08 * (speed * car.sample.curvature - car.yawRate) * 0.55;
     }
     let steer = clamp(steerAngle / Math.max(0.02, car.maxSteerAngle), -1, 1);
-    if (car.planar) {
-      steer = Math.sign(steer) * Math.pow(Math.abs(steer), 1 / 1.15);
-    }
     this.steerOutput += clamp(steer - this.steerOutput, -0.16, 0.16);
     steer = this.steerOutput;
     this.debug = {

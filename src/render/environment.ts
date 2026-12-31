@@ -142,31 +142,194 @@ function buildTerrainGround(
   return mesh;
 }
 
-function skyMaterial(night: boolean): THREE.ShaderMaterial {
+interface SkyLook {
+  top: string;
+  horizon: string;
+  bottom: string;
+  cloudLit: string;
+  cloudShade: string;
+  sunColor: string;
+  cover: number;
+  glow: number;
+}
+
+function skyLook(night: boolean, wet: boolean): SkyLook {
+  if (night) {
+    return wet
+      ? {
+          top: '#03060f',
+          horizon: '#0e1726',
+          bottom: '#04060a',
+          cloudLit: '#1a2538',
+          cloudShade: '#060a12',
+          sunColor: '#7f95c2',
+          cover: 0.4,
+          glow: 0.35,
+        }
+      : {
+          top: '#030714',
+          horizon: '#131f36',
+          bottom: '#05070b',
+          cloudLit: '#24324d',
+          cloudShade: '#070c16',
+          sunColor: '#a9c2ee',
+          cover: 0.53,
+          glow: 0.5,
+        };
+  }
+  if (wet) {
+    return {
+      top: '#3a4c60',
+      horizon: '#9eb3c2',
+      bottom: '#a9b7bf',
+      cloudLit: '#eef2f6',
+      cloudShade: '#59667a',
+      sunColor: '#dfe7ef',
+      cover: 0.4,
+      glow: 0.2,
+    };
+  }
+  return {
+    top: '#21619f',
+    horizon: '#cfe1ee',
+    bottom: '#d9e4e2',
+    cloudLit: '#fffaf0',
+    cloudShade: '#7486a4',
+    sunColor: '#fff0cc',
+    cover: 0.56,
+    glow: 1,
+  };
+}
+
+/**
+ * Sky dome with ray-marched volumetric clouds.
+ *
+ * Each sky pixel marches a short ray through a cloud slab (520 m to 1650 m),
+ * samples a drifting fractal noise for density and a second sample towards the
+ * sun for self-shadowing. Density is accumulated front to back with Beer's
+ * law, so cloud edges stay soft, tops catch the sun and bases fall into shade.
+ * The step count drops on coarse pointers and when adaptive quality kicks in.
+ */
+function skyMaterial(night: boolean, wet: boolean, sunDir: THREE.Vector3): THREE.ShaderMaterial {
+  const look = skyLook(night, wet);
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     uniforms: {
-      topColor: { value: new THREE.Color(night ? '#030714' : '#2a6aa8') },
-      horizonColor: { value: new THREE.Color(night ? '#101a2c' : '#cfe1ee') },
-      bottomColor: { value: new THREE.Color(night ? '#05070b' : '#dbe6e4') },
+      topColor: { value: new THREE.Color(look.top) },
+      horizonColor: { value: new THREE.Color(look.horizon) },
+      bottomColor: { value: new THREE.Color(look.bottom) },
+      uSunDir: { value: sunDir.clone() },
+      uSunColor: { value: new THREE.Color(look.sunColor) },
+      uCloudLit: { value: new THREE.Color(look.cloudLit) },
+      uCloudShade: { value: new THREE.Color(look.cloudShade) },
+      uSunGlow: { value: look.glow },
+      uCover: { value: look.cover },
+      uTime: { value: 0 },
+      uSteps: { value: 9 },
+      uOctaves: { value: 3 },
     },
     vertexShader: `
-      varying vec3 vPos;
+      varying vec3 vDir;
       void main() {
-        vPos = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vDir = wp.xyz - cameraPosition;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
-      varying vec3 vPos;
+      varying vec3 vDir;
       uniform vec3 topColor;
       uniform vec3 horizonColor;
       uniform vec3 bottomColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uCloudLit;
+      uniform vec3 uCloudShade;
+      uniform float uSunGlow;
+      uniform float uCover;
+      uniform float uTime;
+      uniform float uSteps;
+      uniform float uOctaves;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float valueNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
+      float fbm(vec2 p) {
+        float sum = 0.0;
+        float amp = 0.5;
+        float norm = 0.0;
+        for (int i = 0; i < 4; i++) {
+          if (float(i) >= uOctaves) break;
+          sum += valueNoise(p) * amp;
+          norm += amp;
+          p = p * 2.03 + vec2(17.1, 9.2);
+          amp *= 0.5;
+        }
+        return sum / max(0.001, norm);
+      }
+
       void main() {
-        float h = normalize(vPos).y;
+        vec3 dir = normalize(vDir);
+        float h = dir.y;
         vec3 col = mix(bottomColor, horizonColor, smoothstep(-0.18, 0.08, h));
-        col = mix(col, topColor, smoothstep(0.02, 0.7, h));
+        col = mix(col, topColor, smoothstep(0.02, 0.72, h));
+
+        float sunDot = max(dot(dir, uSunDir), 0.0);
+        col += uSunColor * (pow(sunDot, 900.0) * 1.8 + pow(sunDot, 24.0) * 0.2 + pow(sunDot, 4.0) * 0.06) * uSunGlow;
+
+        if (h > 0.008) {
+          const float BASE = 520.0;
+          const float TOP = 1650.0;
+          float t0 = (BASE - cameraPosition.y) / max(0.008, h);
+          float t1 = min((TOP - cameraPosition.y) / max(0.008, h), 9000.0);
+          if (t0 < t1) {
+            float dt = (t1 - t0) / max(1.0, uSteps);
+            vec2 wind = vec2(uTime * 0.022, uTime * 0.009);
+            float trans = 1.0;
+            vec3 cloudCol = vec3(0.0);
+            float rim = pow(sunDot, 6.0);
+            for (int i = 0; i < 12; i++) {
+              if (float(i) >= uSteps) break;
+              float t = t0 + dt * (float(i) + 0.5);
+              vec3 p = cameraPosition + dir * t;
+              float hf = clamp((p.y - BASE) / (TOP - BASE), 0.0, 1.0);
+              // Flat, soft base, thick middle and a rounded top.
+              float profile = smoothstep(0.0, 0.1, hf) * (1.0 - smoothstep(0.5, 0.96, hf));
+              vec2 uv = p.xz * 0.0011 + wind + vec2(hf * 0.3, hf * 0.12);
+              float n = fbm(uv);
+              float density = smoothstep(uCover, uCover + 0.14, n) * profile;
+              if (density > 0.002) {
+                // Second sample towards the sun gives the cloud its own shadow.
+                float ln = fbm(uv + uSunDir.xz * 0.14);
+                float shade = smoothstep(uCover - 0.02, uCover + 0.17, ln);
+                float light = clamp(1.0 - shade * 0.94, 0.08, 1.0) * (0.45 + 0.55 * hf);
+                vec3 c = mix(uCloudShade, uCloudLit, light);
+                c += uSunColor * rim * 0.5 * light;
+                float a = 1.0 - exp(-density * dt * 0.0011);
+                cloudCol += trans * a * c;
+                trans *= 1.0 - a;
+                if (trans < 0.03) break;
+              }
+            }
+            float fade = smoothstep(0.008, 0.11, h);
+            col = mix(col, cloudCol + col * trans, fade);
+          }
+        }
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -593,8 +756,15 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
   const night = track.night;
   const size = Math.max(track.bounds.maxX - track.bounds.minX, track.bounds.maxZ - track.bounds.minZ);
 
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(3200, 32, 20), skyMaterial(night));
+  // Sun direction (from the track centre) drives the light, the sun disc and
+  // the cloud shading, so compute it once before building the sky.
+  const sunOffset = new THREE.Vector3(size * 0.72, Math.max(60, size * 0.2), size * 0.5);
+  const sunDir = sunOffset.clone().normalize();
+  const skyMat = skyMaterial(night, wet, sunDir);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(3200, 32, 20), skyMat);
+  sky.name = 'sky';
   group.add(sky);
+  (group.userData as { skyMaterial?: THREE.ShaderMaterial }).skyMaterial = skyMat;
 
   if (wet) {
     // Rain reads as streaks, not dots: 900 points spread over 760 m looked like
@@ -646,9 +816,8 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
   // A low, warm sun: it sits near the horizon in the chase view, throws long
   // shadows across the circuit and gives the lens flare a chance to fire.
   const sun = new THREE.DirectionalLight(night ? '#a9c7ff' : '#ffe6bd', night ? 0.9 : 2.4);
-  sun.position.set(track.center.x + size * 0.72, Math.max(60, size * 0.2), track.center.z + size * 0.5);
+  sun.position.set(track.center.x + sunOffset.x, sunOffset.y, track.center.z + sunOffset.z);
   if (!night) {
-    const sunDir = sun.position.clone().sub(track.center).normalize();
     const disc = new THREE.Mesh(
       new THREE.SphereGeometry(42, 20, 12),
       new THREE.MeshBasicMaterial({ color: '#fff4cf', fog: false, toneMapped: false }),

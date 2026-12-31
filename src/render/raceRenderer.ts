@@ -181,6 +181,8 @@ export class RaceRenderer {
   private windTime = 0;
   private lensTime = 0;
   private sunPosition: THREE.Vector3 | null = null;
+  private readonly coarsePointer: boolean;
+  private skyMaterial: THREE.ShaderMaterial | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -201,6 +203,7 @@ export class RaceRenderer {
     // Phones pay for fill rate twice over (dpr 3 screens, no discrete GPU), and a
     // racing frame is judged on input latency, not on a retina-sharp HUD.
     const coarsePointer = globalThis.matchMedia?.('(pointer: coarse)').matches ?? false;
+    this.coarsePointer = coarsePointer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, coarsePointer ? 1 : 1.35));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -237,6 +240,8 @@ export class RaceRenderer {
     const environment = buildEnvironment(track, weather === 'wet');
     this.rain = (environment.userData as { rain?: THREE.LineSegments }).rain ?? null;
     this.sunPosition = (environment.userData as { sunPosition?: THREE.Vector3 }).sunPosition ?? null;
+    this.skyMaterial = (environment.userData as { skyMaterial?: THREE.ShaderMaterial }).skyMaterial ?? null;
+    this.applySkyQuality();
     const fog = (environment.userData as { fog?: THREE.Fog }).fog;
     if (fog) this.scene.fog = fog;
     this.scene.background = new THREE.Color(track.night ? '#04060c' : '#a9c6da');
@@ -393,6 +398,7 @@ export class RaceRenderer {
     this.smoke.update(dt, cars, playerIndex);
     this.lensTime += dt;
     this.windTime += dt;
+    if (this.skyMaterial) this.skyMaterial.uniforms.uTime.value = this.windTime;
     for (const material of this.windFlags) {
       const shader = material.userData.shader as { uniforms?: { uTime?: { value: number } } } | undefined;
       if (shader?.uniforms?.uTime) shader.uniforms.uTime.value = this.windTime;
@@ -593,11 +599,20 @@ export class RaceRenderer {
       this.qualityLow = true;
       this.renderer.setPixelRatio(1);
       this.syncComposerSize();
+      this.applySkyQuality();
     } else if (avg < 0.019 && this.qualityLow) {
       this.qualityLow = false;
       this.renderer.setPixelRatio(native);
       this.syncComposerSize();
+      this.applySkyQuality();
     }
+  }
+
+  /** March fewer cloud steps on phones and while adaptive quality is down. */
+  private applySkyQuality(): void {
+    if (!this.skyMaterial) return;
+    this.skyMaterial.uniforms.uSteps.value = this.qualityLow ? 5 : this.coarsePointer ? 6 : 10;
+    this.skyMaterial.uniforms.uOctaves.value = this.qualityLow ? 2 : this.coarsePointer ? 2 : 3;
   }
 
   /** Keep the composer targets in step with the renderer's CSS size and pixel ratio. */

@@ -44,6 +44,7 @@ function byId<T extends HTMLElement>(id: string): T {
 export class HUD {
   private root = byId('hud');
   private speed = byId('tel-speed');
+  private speedFill = byId('speed-fill');
   private gear = byId('tel-gear');
   private rpmLeds = byId('rpm-leds');
   private ersFill = byId('ers-fill');
@@ -203,6 +204,7 @@ export class HUD {
 
   update(telemetry: VehicleTelemetry, session: SessionSnapshot, timings: TimingEntry[]): void {
     this.speed.textContent = String(Math.round(telemetry.speedKmh));
+    this.speedFill.style.width = `${Math.min(100, Math.max(0, telemetry.speedKmh / 3.6))}%`;
     this.gear.textContent = String(telemetry.gear);
     // Glanceable cues: amber speed when the tyres slide, white gear when the
     // engine is on the shift light.

@@ -410,8 +410,11 @@ export class RaceCar {
     ].map((w) => ({
       ...w,
       radius: spec.wheelRadius,
-      length: WHEEL_REST_LENGTH,
-      previousLength: WHEEL_REST_LENGTH,
+      // Start at the static settlement, not at full droop. Starting fully
+      // extended made the first substep see a 6 cm jump in length, and the
+      // damper answered with a ~45 kN load spike through every tyre.
+      length: WHEEL_REST_LENGTH - STATIC_COMPRESSION,
+      previousLength: WHEEL_REST_LENGTH - STATIC_COMPRESSION,
       lengthVelocity: 0,
       load: 0,
       omega: 0,
@@ -532,7 +535,23 @@ export class RaceCar {
       wheel.lateralSlip = 0;
       wheel.slipRatio = 0;
       wheel.load = 0;
+      // Re-seat the suspension at its static length so the first step after a
+      // grid placement or a reset does not fire a damper load spike.
+      wheel.length = WHEEL_REST_LENGTH - STATIC_COMPRESSION;
+      wheel.previousLength = wheel.length;
+      wheel.lengthVelocity = 0;
     }
+    // Clear the filtered acceleration state: a stale ay from before a reset
+    // fed straight into weight transfer and kicked the car sideways.
+    this.ax = 0;
+    this.ay = 0;
+    this.gLatSmoothed = 0;
+    this.gLongSmoothed = 0;
+    this.planarSpin = 0;
+    this.planarSlip = 0;
+    this.planarFrontSlip = 0;
+    this.planarRearSlip = 0;
+    this.impactPulse = 0;
   }
 
   placeOnGrid(slot: number): void {
@@ -832,8 +851,8 @@ export class RaceCar {
       wheel.lengthVelocity = (wheel.length - wheel.previousLength) / Math.max(1e-4, dt);
       springLoad = suspensionForce({
         stiffness: springUnits,
-        dampingCompression: 2 * Math.sqrt(SPRING_UNITS) * 0.6,
-        dampingRelaxation: 2 * Math.sqrt(SPRING_UNITS) * 0.95,
+        dampingCompression: 2 * Math.sqrt(springUnits) * 0.6,
+        dampingRelaxation: 2 * Math.sqrt(springUnits) * 0.95,
         restLength: WHEEL_REST_LENGTH,
         length: wheel.length,
         lengthVelocity: wheel.lengthVelocity,
@@ -1177,17 +1196,37 @@ export class RaceCar {
       const rearGrip =
         (Math.max(120, this.rigidWheels[2].load) + Math.max(120, this.rigidWheels[3].load)) * muRear;
 
-      const frontBrakeForce = Math.min(brakeTotal * bias, frontGrip * 0.98);
-      const rearBrakeForce = Math.min(brakeTotal * (1 - bias), rearGrip * 0.92);
+      // ABS decides whether a locked wheel is allowed. With ABS on, brake
+      // force is capped at each axle's grip. With it off, a pedal demand past
+      // grip locks that axle: it still brakes at the limit, but keeps almost
+      // no steering or lateral force, so the car runs straight on.
+      const frontDemand = brakeTotal * bias;
+      const rearDemand = brakeTotal * (1 - bias);
+      const frontLocked = !this.assists.abs && frontDemand > frontGrip * 0.98;
+      const rearLocked = !this.assists.abs && rearDemand > rearGrip * 0.92;
+      const frontBrakeForce = Math.min(frontDemand, frontGrip * 0.98);
+      const rearBrakeForce = Math.min(rearDemand, rearGrip * 0.92);
       const brakeForce = frontBrakeForce + rearBrakeForce;
 
       // Traction control is a real cap here: with it off the engine may demand
       // more than the rear tyres can put down, and the surplus becomes spin.
-      // TCS is a lateral-preserving cap: leaving the rear 57% of its grip
-      // sideways (0.82 of it spent on drive) made the car loose even with full
-      // traction control. Full keeps ~71% lateral, medium ~63%.
+      // The cap used to leave 22-32% of rear grip unused at all times, which
+      // made every standing start and straight sluggish. It now eases to 98%
+      // of rear grip when the wheel is straight and falls back to the
+      // lateral-preserving share as cornering demand grows, so TCS keeps a
+      // corner exit tidy without strangling straight-line drive. Full keeps
+      // ~71% lateral in a corner, medium ~63%.
+      const cornerShare = this.assists.tractionControl === 'full' ? 0.68 : 0.78;
+      const straightShare = this.assists.tractionControl === 'full' ? 0.97 : 0.98;
+      const cornerUse = clamp(
+        (Math.abs(this.steerAngle) * speedAbs * speedAbs) / Math.max(4, this.spec.wheelbase * planarLat),
+        0,
+        1,
+      );
       const tcsShare =
-        this.assists.tractionControl === 'off' ? 1 : this.assists.tractionControl === 'full' ? 0.68 : 0.78;
+        this.assists.tractionControl === 'off'
+          ? 1
+          : cornerShare + (straightShare - cornerShare) * (1 - cornerUse);
       const drive = Math.min(driveForce, Math.max(200, rearGrip * tcsShare));
       this.planarSpin =
         this.assists.tractionControl === 'off'
@@ -1198,12 +1237,12 @@ export class RaceCar {
       // Under power the rear loses grip, its force drops, and the car rotates.
       const frontLong = clamp(frontBrakeForce / Math.max(120, frontGrip), 0, 1);
       const rearLong = clamp(Math.max(drive, rearBrakeForce) / Math.max(120, rearGrip), 0, 1);
-      const frontLat = frontGrip * Math.sqrt(Math.max(0.04, 1 - frontLong * frontLong));
+      const frontLat = frontGrip * (frontLocked ? 0.08 : Math.sqrt(Math.max(0.04, 1 - frontLong * frontLong)));
       // A spinning rear tyre keeps some lateral bite. The old 4% floor (20%
       // grip) made a TCS-off hairpin exit snap to 48 deg; braking still locks.
       // 10% leaves ~32% lateral grip under full wheelspin.
       const rearFloor = rearBrakeForce > drive ? 0.04 : 0.1;
-      const rearLat = rearGrip * Math.sqrt(Math.max(rearFloor, 1 - rearLong * rearLong));
+      const rearLat = rearGrip * (rearLocked ? 0.1 : Math.sqrt(Math.max(rearFloor, 1 - rearLong * rearLong)));
 
       const axle = stepPlanarAxles(
         {
