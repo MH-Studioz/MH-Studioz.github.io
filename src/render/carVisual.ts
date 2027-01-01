@@ -4,7 +4,7 @@ import { CAR_CLASSES, type CarConfig } from '../garage/carConfig';
 import { COMPOUNDS, type CompoundId } from '../physics/tyres';
 import { createCarbonWeaveTexture, createNumberTexture, createRubberBumpTexture, createSidewallTexture } from '../garage/liveryTextures';
 import { CAR_KEYWORD_SPECS } from './carKeywords';
-import { forgeCar, type ForgeContext } from './carForge';
+import { forgeCar, type ExhaustOutlet, type ForgeContext } from './carForge';
 
 export interface CarVisualState {
   speed: number;
@@ -300,6 +300,7 @@ export class CarVisual {
   readonly brakeMaterials: THREE.MeshStandardMaterial[] = [];
   readonly ringMaterials: THREE.MeshStandardMaterial[] = [];
   readonly endplates: THREE.Object3D[] = [];
+  readonly exhausts: ExhaustOutlet[] = [];
 
   private uniforms: LiveryUniforms;
   private readonly wheelRest = new Map<WheelRig, WheelRest>();
@@ -364,6 +365,21 @@ export class CarVisual {
     if (result.rearWing) this.rearWingNode = result.rearWing;
     if (result.drsFlap) this.drsFlap = result.drsFlap;
     for (const plate of result.endplates) this.endplates.push(plate);
+    for (const outlet of result.exhausts) this.exhausts.push(outlet);
+  }
+
+  /** World-space nozzle pose for one exhaust, after the body pose is applied. */
+  exhaustPose(index: number, position: THREE.Vector3, direction: THREE.Vector3): void {
+    this.group.updateMatrixWorld();
+    const outlet = this.exhausts[index];
+    if (outlet) {
+      position.set(outlet.x, outlet.y, outlet.z).applyMatrix4(this.group.matrixWorld);
+      direction.set(outlet.dx, outlet.dy, outlet.dz).transformDirection(this.group.matrixWorld);
+      return;
+    }
+    // Safety net if a new blueprint forgets to register a tailpipe.
+    position.set(0, 0.42, -2.1).applyMatrix4(this.group.matrixWorld);
+    direction.set(0, 0, -1).transformDirection(this.group.matrixWorld);
   }
 
   /**

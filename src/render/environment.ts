@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { surfaceMaps, tiledSurface, type PbrSurface } from './surfaceTextures';
 import { inRangeWrap } from '../tracks/trackMath';
 import type { TrackData } from '../tracks/types';
@@ -335,157 +336,465 @@ function skyMaterial(night: boolean, wet: boolean, sunDir: THREE.Vector3): THREE
   });
 }
 
-function makeCrowdTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#1a1d23';
-    ctx.fillRect(0, 0, 256, 128);
-    const colors = ['#e9e9e9', '#d94b3d', '#3f7ed8', '#f0c14b', '#4fa86a', '#b05cc7', '#ff7b39'];
-    for (let row = 0; row < 10; row++) {
-      for (let col = 0; col < 30; col++) {
-        if (Math.random() < 0.18) continue;
-        ctx.fillStyle = colors[Math.floor(Math.random() * colors.length)];
-        ctx.fillRect(4 + col * 8.3 + Math.random() * 2, 5 + row * 12, 5.4, 6.5);
-      }
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
-    for (let row = 0; row < 10; row++) ctx.fillRect(0, 2 + row * 12, 256, 1.2);
+interface CrowdUniforms {
+  uTime: { value: number };
+  uExcite: { value: number };
+}
+
+const SHIRT_HEX = [
+  '#e23b3b', '#f3f1ea', '#2f6fd8', '#ffd23f', '#ff7a2f', '#29b3a6',
+  '#9b59d0', '#e858a6', '#3fbf6a', '#1e2430', '#c8102e', '#f5e6cf',
+  '#183b66', '#ffb21c', '#78c7ff', '#d94a2b',
+];
+const SKIN_HEX = ['#f2c9a0', '#e0a97e', '#c58b62', '#9c6b47', '#6f4a2f', '#4f3422'];
+const SEAT_HEX = ['#20375f', '#b61f2c', '#1d4f3f', '#3d4450', '#7a2530', '#1c3d6b'];
+const SHIRT_COLORS = SHIRT_HEX.map((hex) => new THREE.Color(hex));
+const SKIN_COLORS = SKIN_HEX.map((hex) => new THREE.Color(hex));
+const SEAT_COLORS = SEAT_HEX.map((hex) => new THREE.Color(hex));
+
+/** A material whose instances bob and sway together, driven by two uniforms. */
+function crowdMaterial(uniforms: CrowdUniforms, role: string, vertexColors = false): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    roughness: 0.86,
+    metalness: 0.02,
+    vertexColors,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uExcite = uniforms.uExcite;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uExcite;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec2 gp26CrowdOrigin = instanceMatrix[3].xz;
+          float gp26CrowdPhase = gp26CrowdOrigin.x * 1.91 + gp26CrowdOrigin.y * 2.63;
+          float gp26CrowdWave = sin(uTime * (3.4 + uExcite * 2.8) + gp26CrowdPhase);
+          float gp26CrowdJump = max(0.0, gp26CrowdWave);
+          transformed.y += gp26CrowdJump * gp26CrowdJump * (0.03 + 0.11 * uExcite);
+          transformed.x += sin(uTime * 2.1 + gp26CrowdPhase * 0.7) * 0.02 * (0.35 + uExcite);
+        #endif`,
+      );
+  };
+  mat.customProgramCacheKey = () => `gp26-crowd-${role}`;
+  return mat;
+}
+
+/** Low-poly spectator parts: torso, head with hair, and a pair of raised arms. */
+function buildCrowdGeometry(): { torso: THREE.BufferGeometry; head: THREE.BufferGeometry; arms: THREE.BufferGeometry } {
+  const torso = new THREE.CapsuleGeometry(0.155, 0.2, 1, 5);
+  torso.scale(1.12, 0.86, 0.74);
+  torso.translate(0, 0.29, 0);
+
+  const head = new THREE.SphereGeometry(0.105, 6, 4);
+  head.translate(0, 0.61, 0);
+  const hair = new THREE.SphereGeometry(0.112, 6, 2, 0, Math.PI * 2, 0, 1.45);
+  hair.translate(0, 0.62, 0);
+  const white = new Float32Array(head.attributes.position.count * 3).fill(1);
+  head.setAttribute('color', new THREE.BufferAttribute(white, 3));
+  const hairColor = new Float32Array(hair.attributes.position.count * 3);
+  for (let i = 0; i < hair.attributes.position.count; i++) {
+    hairColor[i * 3] = 0.1;
+    hairColor[i * 3 + 1] = 0.08;
+    hairColor[i * 3 + 2] = 0.07;
   }
+  hair.setAttribute('color', new THREE.BufferAttribute(hairColor, 3));
+  const headWithHair = mergeGeometries([head, hair], false) ?? head;
+
+  const armL = new THREE.CapsuleGeometry(0.04, 0.22, 1, 4);
+  armL.rotateZ(0.55);
+  armL.translate(-0.2, 0.57, 0);
+  const armR = new THREE.CapsuleGeometry(0.04, 0.22, 1, 4);
+  armR.rotateZ(-0.55);
+  armR.translate(0.2, 0.57, 0);
+  const arms = mergeGeometries([armL, armR], false) ?? armL;
+  return { torso, head: headWithHair, arms };
+}
+
+function addColoredInstances(
+  group: THREE.Group,
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  transforms: THREE.Matrix4[],
+  colors: THREE.Color[],
+): void {
+  if (transforms.length === 0) return;
+  const mesh = new THREE.InstancedMesh(geometry, material, transforms.length);
+  for (let i = 0; i < transforms.length; i++) {
+    mesh.setMatrixAt(i, transforms[i]);
+    mesh.setColorAt(i, colors[i]);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.receiveShadow = true;
+  group.add(mesh);
+}
+
+interface StandSite {
+  start: number;
+  side: 1 | -1;
+  segments: number;
+  main: boolean;
+}
+
+/** Wide roof banner for the main grandstand; the text scales down to fit. */
+function makeStandSignTexture(text: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D canvas unavailable');
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#e10600');
+  grad.addColorStop(1, '#a40000');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const family = '"Arial Black", "Segoe UI", system-ui, sans-serif';
+  ctx.font = `900 128px ${family}`;
+  const width = ctx.measureText(text).width;
+  if (width > 440) ctx.font = `900 ${Math.floor((128 * 440) / width)}px ${family}`;
+  ctx.fillText(text, 256, 132);
+  ctx.fillRect(96, 202, 320, 8);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
-  // Short terrace segments are used now, so one crowd panel fills each one.
-  tex.repeat.set(1, 1);
+  tex.anisotropy = 8;
   return tex;
 }
 
-function addGrandstands(group: THREE.Group, track: TrackData, crowd: THREE.CanvasTexture): void {
-  const crowdMat = new THREE.MeshStandardMaterial({ map: crowd, roughness: 0.82, metalness: 0.03 });
-  const frameMat = new THREE.MeshStandardMaterial({ color: '#7d838c', roughness: 0.6, metalness: 0.35 });
+/**
+ * Roofed grandstands around the lap, each with raked concrete terraces, seat
+ * backs and a full field of low-poly spectators. The front row sits a little
+ * beyond the barrier and the whole stand follows the curve of the wall.
+ */
+function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUniforms): THREE.Vector3[] {
   const samples = track.samples;
   const n = samples.length;
   const ds = track.length / n;
-  const tiers = 5;
-  // A stand is a run of short terraces, one at each sample, so it follows the
-  // wall through a bend. The old single 28 m plank was laid along one tangent,
-  // so on any curved section its ends cut straight across the barrier.
-  const segmentStep = Math.max(1, Math.round(3.2 / Math.max(0.4, ds)));
-  const segmentCount = 9;
-  const span = segmentCount * segmentStep;
+  const rng = mulberry32(seedFrom(track.id) + 4242);
+  const gravel = track.surface === 'gravel';
+  const tiers = 6;
+  const tierDepth = 1.0;
+  const tierRise = 0.58;
+  const baseTop = 0.48;
+  const standDepth = tiers * tierDepth;
+  const maxTop = baseTop + (tiers - 1) * tierRise;
+  const roofY = maxTop + 2.55;
+  const segmentStep = Math.max(1, Math.round(3.05 / Math.max(0.4, ds)));
+  const mainSegments = gravel ? 8 : 12;
+  const sideSegments = gravel ? 5 : 9;
+  const innerOffset = 1.9;
+  const scanStep = Math.max(1, Math.round(4 / Math.max(0.4, ds)));
 
-  const windowRadius = (start: number): number => {
-    let minR = Infinity;
-    for (let k = 0; k < span; k++) {
-      minR = Math.min(minR, samples[(start + k) % n].radius);
-      if (minR < 70) break;
-    }
-    return minR;
-  };
-
-  // Reject a site whose stand would sit on top of another part of the lap.
-  const clearOfTrack = (start: number, side: 1 | -1): boolean => {
-    const middle = samples[(start + Math.floor(span / 2)) % n];
-    const cx = middle.pos.x + middle.right.x * side * (middle.barrier + 5);
-    const cz = middle.pos.z + middle.right.z * side * (middle.barrier + 5);
-    for (let i = 0; i < n; i++) {
-      if (((i - start + n) % n) < span + 8) continue;
-      const p = samples[i].pos;
-      if (Math.hypot(p.x - cx, p.z - cz) < 30) return false;
+  const clearOfTrack = (start: number, side: 1 | -1, segCount: number): boolean => {
+    const span = segCount * segmentStep;
+    for (const f of [0.05, 0.5, 0.95]) {
+      const s = samples[(((start + Math.round(span * f)) % n) + n) % n];
+      for (const [lateral, need] of [[3.4, 11], [standDepth * 0.75, 15]] as const) {
+        const cx = s.pos.x + s.right.x * side * (s.barrier + innerOffset + lateral);
+        const cz = s.pos.z + s.right.z * side * (s.barrier + innerOffset + lateral);
+        for (let i = 0; i < n; i++) {
+          const fwd = (i - start + n) % n;
+          if (fwd < span + 8 || fwd > n - 4) continue;
+          const p = samples[i].pos;
+          if (Math.hypot(p.x - cx, p.z - cz) < need) return false;
+        }
+      }
     }
     return true;
   };
 
-  // Six slots around the lap; each takes the straightest site inside it.
-  const sites: Array<{ start: number; side: 1 | -1 }> = [];
-  const bins = 6;
-  const scanStep = Math.max(1, Math.round(2.5 / Math.max(0.4, ds)));
+  const crossesPit = (start: number, side: 1 | -1, segCount: number): boolean => {
+    if (track.pitLane.length <= 1 || side !== track.pitSide) return false;
+    for (let k = 0; k <= segCount; k++) {
+      const s = samples[(((start + k * segmentStep) % n) + n) % n];
+      if (inRangeWrap(s.u, track.pitEntryU, track.pitExitU)) return true;
+    }
+    return false;
+  };
+
+  const findSite = (
+    lo: number,
+    hi: number,
+    sidePref: 1 | -1,
+    segCount: number,
+    minRadius: number,
+  ): StandSite | null => {
+    const span = segCount * segmentStep;
+    let best = -1;
+    let bestScore = -Infinity;
+    let bestSide: 1 | -1 = sidePref;
+    for (let i = lo; i <= hi; i += scanStep) {
+      const start = ((i % n) + n) % n;
+      let minR = Infinity;
+      const stepK = Math.max(1, Math.floor(span / 10));
+      for (let k = 0; k < span; k += stepK) {
+        const s = samples[(start + k) % n];
+        if (s.radius < minR) minR = s.radius;
+        if (minR < minRadius) break;
+      }
+      if (minR < minRadius) continue;
+      let side = sidePref;
+      if (crossesPit(start, side, segCount)) side = side === 1 ? -1 : 1;
+      if (!clearOfTrack(start, side, segCount)) {
+        const flipped: 1 | -1 = side === 1 ? -1 : 1;
+        if (crossesPit(start, flipped, segCount) || !clearOfTrack(start, flipped, segCount)) continue;
+        side = flipped;
+      }
+      if (minR > bestScore) {
+        bestScore = minR;
+        best = start;
+        bestSide = side;
+      }
+    }
+    return best >= 0 ? { start: best, side: bestSide, segments: segCount, main: false } : null;
+  };
+
+  // Main grandstand: try to centre it on the start/finish line, opposite the
+  // pit lane. If the start is hemmed in, step back to a shorter stand so every
+  // circuit still gets one.
+  const lineSample = samples[0];
+  const preferredSide: 1 | -1 =
+    track.pitLane.length > 1
+      ? track.pitSide === 1
+        ? -1
+        : 1
+      : lineSample.turnSign !== 0
+        ? lineSample.turnSign > 0
+          ? 1
+          : -1
+        : 1;
+  let main: StandSite | null = null;
+  let fallbackMain: StandSite | null = null;
+  for (const segs of [mainSegments, Math.max(6, mainSegments - 3), 5]) {
+    const halfSpan = Math.floor((segs * segmentStep) / 2);
+    const back = Math.round(10 / Math.max(0.4, ds));
+    const ahead = Math.round(5 / Math.max(0.4, ds));
+    const site = findSite(n - halfSpan - back, n - halfSpan + ahead, preferredSide, segs, 30);
+    if (site) {
+      main = { ...site, main: true };
+      break;
+    }
+    if (!fallbackMain) {
+      const start = ((n - halfSpan + n) % n + n) % n;
+      let side = preferredSide;
+      if (crossesPit(start, side, segs)) side = side === 1 ? -1 : 1;
+      fallbackMain = { start, side, segments: segs, main: true };
+    }
+  }
+  if (!main) main = fallbackMain!;
+
+  const sites: StandSite[] = [main];
+  const isTooClose = (start: number, segCount: number): boolean => {
+    const span = segCount * segmentStep;
+    for (const site of sites) {
+      const siteSpan = site.segments * segmentStep;
+      const d = (start - site.start + n) % n;
+      const minGap = Math.round(6 / Math.max(0.4, ds));
+      if (d < span + minGap || d > n - (siteSpan + minGap)) return true;
+    }
+    return false;
+  };
+
+  // More stands around the lap, each on the straightest clear site in its bin.
+  const bins = gravel ? 3 : 7;
   for (let b = 0; b < bins; b++) {
     const lo = Math.round((b / bins) * n);
-    const hi = Math.round(((b + 1) / bins) * n) - span;
-    let bestStart = -1;
-    let bestRadius = 0;
-    for (let i = lo; i <= hi; i += scanStep) {
-      const r = windowRadius(i);
-      if (r > bestRadius) {
-        bestRadius = r;
-        bestStart = i;
-      }
-    }
-    if (bestStart < 0 || bestRadius < 90) continue;
-
-    const middle = samples[(bestStart + Math.floor(span / 2)) % n];
-    // Grandstands go on the outside of a corner; on a straight, alternate.
-    let side: 1 | -1 = middle.turnSign !== 0 ? (middle.turnSign > 0 ? 1 : -1) : b % 2 === 0 ? 1 : -1;
-    // Never put a stand on the pit lane.
-    if (inRangeWrap(middle.u, track.pitEntryU, track.pitExitU) && side === track.pitSide) side = side === 1 ? -1 : 1;
-    if (!clearOfTrack(bestStart, side)) {
-      const flipped: 1 | -1 = side === 1 ? -1 : 1;
-      if (!clearOfTrack(bestStart, flipped)) continue;
-      side = flipped;
-    }
-    sites.push({ start: bestStart, side });
+    const hi = Math.round(((b + 1) / bins) * n) - sideSegments * segmentStep;
+    if (hi <= lo) continue;
+    const binSample = samples[Math.min(n - 1, lo % n)];
+    const sidePref: 1 | -1 =
+      binSample.turnSign !== 0 ? (binSample.turnSign > 0 ? 1 : -1) : b % 2 === 0 ? 1 : -1;
+    let site = findSite(lo, hi, sidePref, sideSegments, gravel ? 35 : 55);
+    if (!site) site = findSite(lo, hi, sidePref, Math.max(4, sideSegments - 3), gravel ? 22 : 35);
+    if (!site || isTooClose(site.start, site.segments)) continue;
+    sites.push(site);
   }
 
-  const tierGeo = new THREE.BoxGeometry(1.9, 1.05, 1);
-  const roofGeo = new THREE.BoxGeometry(7.4, 0.3, 1);
-  const postGeo = new THREE.BoxGeometry(0.32, 5.9, 0.32);
-  const tierMatrices: THREE.Matrix4[][] = Array.from({ length: tiers }, () => []);
-  const roofMatrices: THREE.Matrix4[] = [];
-  const postMatrices: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
+  const concreteColor = new THREE.Color('#c3c6cb');
+  const frameColor = new THREE.Color('#6f757e');
+  const wallColor = new THREE.Color('#969ba2');
+  const tierMatrices: THREE.Matrix4[] = [];
+  const tierColors: THREE.Color[] = [];
+  const seatMatrices: THREE.Matrix4[] = [];
+  const seatColors: THREE.Color[] = [];
+  const roofMatrices: THREE.Matrix4[] = [];
+  const roofColors: THREE.Color[] = [];
+  const postMatrices: THREE.Matrix4[] = [];
+  const postColors: THREE.Color[] = [];
+  const wallMatrices: THREE.Matrix4[] = [];
+  const wallColors: THREE.Color[] = [];
+  const fasciaMatrices: THREE.Matrix4[] = [];
+  const fasciaColors: THREE.Color[] = [];
+  const hoardingMatrices: THREE.Matrix4[] = [];
+  const hoardingColors: THREE.Color[] = [];
+  const lightMatrices: THREE.Matrix4[] = [];
+  const torsoMatrices: THREE.Matrix4[] = [];
+  const torsoColors: THREE.Color[] = [];
+  const headMatrices: THREE.Matrix4[] = [];
+  const headColors: THREE.Color[] = [];
+  const armMatrices: THREE.Matrix4[] = [];
+  const armColors: THREE.Color[] = [];
+  const centers: THREE.Vector3[] = [];
+  const accentCycle = ['#d90429', '#f2f2f2', '#1f4fa3', '#f2f2f2', '#111418', '#ffd23f'];
+  const accentColors = accentCycle.map((hex) => new THREE.Color(hex));
 
-  for (const { start, side } of sites) {
-    for (let k = 0; k < segmentCount; k++) {
+  for (let si = 0; si < sites.length; si++) {
+    const site = sites[si];
+    const { start, side } = site;
+    const seatA = SEAT_COLORS[si % SEAT_COLORS.length];
+    const seatB = SEAT_COLORS[(si + 2) % SEAT_COLORS.length];
+    const occupancy = site.main ? 0.93 : gravel ? 0.8 : 0.86;
+    for (let k = 0; k < site.segments; k++) {
       const sample = samples[(start + k * segmentStep) % n];
       const yaw = Math.atan2(sample.tangent.x, sample.tangent.z);
-      const length = Math.max(3.4, ds * segmentStep * 1.2);
-      // Front of the stand starts 1.6 m beyond the barrier and the first tier
-      // is another 0.05 m out from that, so nothing can reach the wall.
-      const inner = sample.barrier + 1.6;
+      const length = Math.max(3.4, ds * segmentStep * 1.18);
+      const inner = sample.barrier + innerOffset;
+      const baseY = sample.pos.y;
+      const place = (
+        matrices: THREE.Matrix4[],
+        lateral: number,
+        y: number,
+        sx: number,
+        sy: number,
+        sz: number,
+        along = 0,
+      ): THREE.Matrix4 => {
+        dummy.position.set(
+          sample.pos.x + sample.right.x * side * lateral + sample.tangent.x * along,
+          baseY + y,
+          sample.pos.z + sample.right.z * side * lateral + sample.tangent.z * along,
+        );
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        matrices.push(dummy.matrix.clone());
+        return dummy.matrix;
+      };
+
       for (let t = 0; t < tiers; t++) {
-        const lateral = inner + 1.0 + t * 1.15;
-        dummy.position.set(
-          sample.pos.x + sample.right.x * side * lateral,
-          sample.pos.y + 0.55 + t * 0.9,
-          sample.pos.z + sample.right.z * side * lateral,
-        );
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(1, 1, length);
-        dummy.updateMatrix();
-        tierMatrices[t].push(dummy.matrix.clone());
+        const topY = baseTop + t * tierRise;
+        place(tierMatrices, inner + tierDepth * (t + 0.5), topY / 2, tierDepth + 0.02, topY, length + 0.04);
+        tierColors.push(concreteColor.clone().multiplyScalar(0.9 + ((t + k) % 2) * 0.07));
+
+        // Seat backs give the row a clear colour band behind the crowd.
+        place(seatMatrices, inner + tierDepth * (t + 0.92), topY + 0.25, 0.09, 0.5, length * 0.96);
+        seatColors.push((t + k) % 2 === 0 ? seatA : seatB);
+
+        const slotCount = Math.max(1, Math.floor((length - 0.42) / 0.64));
+        const usable = length - 0.72;
+        for (let j = 0; j < slotCount; j++) {
+          if (rng() > occupancy) continue;
+          // Leave a narrow gap every eight seats so aisles read in the crowd.
+          if (j === Math.floor(slotCount / 2)) continue;
+          const along = -usable / 2 + (j + 0.5) * (usable / Math.max(1, slotCount - 1)) + (rng() - 0.5) * 0.07;
+          const personLateral = inner + tierDepth * (t + 0.46) + (rng() - 0.5) * 0.14;
+          const scale = 0.92 + rng() * 0.14;
+          dummy.position.set(
+            sample.pos.x + sample.right.x * side * personLateral + sample.tangent.x * along,
+            baseY + topY,
+            sample.pos.z + sample.right.z * side * personLateral + sample.tangent.z * along,
+          );
+          dummy.rotation.set(0, yaw + (rng() - 0.5) * 0.6, 0);
+          dummy.scale.set(scale, scale * (0.94 + rng() * 0.12), scale);
+          dummy.updateMatrix();
+          const shirt = SHIRT_COLORS[Math.floor(rng() * SHIRT_COLORS.length)];
+          torsoMatrices.push(dummy.matrix.clone());
+          torsoColors.push(shirt);
+          headMatrices.push(dummy.matrix.clone());
+          headColors.push(SKIN_COLORS[Math.floor(rng() * SKIN_COLORS.length)]);
+          if (rng() < 0.32) {
+            armMatrices.push(dummy.matrix.clone());
+            armColors.push(shirt);
+          }
+        }
       }
-      const roofLateral = inner + 3.3;
-      dummy.position.set(
-        sample.pos.x + sample.right.x * side * roofLateral,
-        sample.pos.y + 5.9,
-        sample.pos.z + sample.right.z * side * roofLateral,
+
+      // Cantilever roof, front fascia, steel posts, back wall and hoarding.
+      place(roofMatrices, inner + standDepth / 2 + 0.2, roofY, standDepth + 1.1, 0.18, length + 0.1);
+      roofColors.push(frameColor);
+      place(fasciaMatrices, inner - 0.34, roofY - 0.08, 0.24, 0.56, length + 0.12);
+      fasciaColors.push(accentColors[(si + k) % accentColors.length]);
+      place(hoardingMatrices, inner - 0.12, 0.52, 0.16, 1.04, length + 0.05);
+      hoardingColors.push(accentColors[(si * 2 + k) % accentColors.length]);
+      const wallHeight = maxTop + 0.85;
+      place(wallMatrices, inner + standDepth + 0.45, wallHeight / 2, 0.22, wallHeight, length + 0.06);
+      wallColors.push(wallColor);
+      if (track.night) {
+        place(lightMatrices, inner + 2.4, roofY - 0.22, 0.14, 0.06, length * 0.92);
+      }
+      if (k % 2 === 0 || k === site.segments - 1) {
+        const postH = roofY - 0.08;
+        for (const postLateral of [inner + 0.12, inner + standDepth + 0.55]) {
+          place(postMatrices, postLateral, postH / 2, 0.26, postH, 0.26);
+          postColors.push(frameColor);
+        }
+      }
+    }
+
+    const middle = samples[(start + Math.floor((site.segments * segmentStep) / 2)) % n];
+    centers.push(
+      middle.pos
+        .clone()
+        .addScaledVector(middle.right, side * (middle.barrier + innerOffset + standDepth * 0.5)),
+    );
+
+    if (site.main) {
+      // Big circuit sign on the main stand roof, facing the track.
+      const signMat = new THREE.MeshBasicMaterial({
+        map: makeStandSignTexture('GP 2026'),
+        toneMapped: false,
+        side: THREE.DoubleSide,
+      });
+      const signGroup = new THREE.Group();
+      const signInner = middle.barrier + innerOffset;
+      signGroup.position
+        .copy(middle.pos)
+        .addScaledVector(middle.right, side * (signInner - 0.45))
+        .addScaledVector(middle.up, roofY + 1.0);
+      const normal = middle.right.clone().multiplyScalar(-side);
+      signGroup.rotation.y = Math.atan2(normal.x, normal.z);
+      const backing = new THREE.Mesh(
+        new THREE.BoxGeometry(2.5, 1.35, 0.14),
+        new THREE.MeshStandardMaterial({ color: '#1b1e24', roughness: 0.55, metalness: 0.35 }),
       );
-      dummy.rotation.set(0, yaw, 0);
-      dummy.scale.set(1, 1, length);
-      dummy.updateMatrix();
-      roofMatrices.push(dummy.matrix.clone());
-      if (k % 2 === 0 || k === segmentCount - 1) {
-        const postLateral = inner + 6.2;
-        dummy.position.set(
-          sample.pos.x + sample.right.x * side * postLateral,
-          sample.pos.y + 2.95,
-          sample.pos.z + sample.right.z * side * postLateral,
-        );
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        postMatrices.push(dummy.matrix.clone());
-      }
+      backing.position.z = -0.02;
+      signGroup.add(backing);
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 1.15), signMat);
+      face.position.z = 0.06;
+      signGroup.add(face);
+      group.add(signGroup);
     }
   }
 
-  tierMatrices.forEach((matrices) => addInstanced(group, tierGeo, crowdMat, matrices));
-  addInstanced(group, roofGeo, frameMat, roofMatrices);
-  addInstanced(group, postGeo, frameMat, postMatrices);
+  const concreteMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, metalness: 0.04 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.66, metalness: 0.08 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.52, metalness: 0.5 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.86, metalness: 0.05 });
+  const fasciaMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.52, metalness: 0.12 });
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  addColoredInstances(group, unitBox, concreteMat, tierMatrices, tierColors);
+  addColoredInstances(group, unitBox, seatMat, seatMatrices, seatColors);
+  addColoredInstances(group, unitBox, frameMat, roofMatrices, roofColors);
+  addColoredInstances(group, unitBox, frameMat, postMatrices, postColors);
+  addColoredInstances(group, unitBox, wallMat, wallMatrices, wallColors);
+  addColoredInstances(group, unitBox, fasciaMat, fasciaMatrices, fasciaColors);
+  addColoredInstances(group, unitBox, fasciaMat, hoardingMatrices, hoardingColors);
+  if (lightMatrices.length > 0) {
+    const stripMat = new THREE.MeshBasicMaterial({ color: '#fff1cf', toneMapped: false });
+    addInstanced(group, unitBox, stripMat, lightMatrices);
+  }
+
+  const crowd = buildCrowdGeometry();
+  addColoredInstances(group, crowd.torso, crowdMaterial(uniforms, 'body'), torsoMatrices, torsoColors);
+  addColoredInstances(group, crowd.head, crowdMaterial(uniforms, 'head', true), headMatrices, headColors);
+  addColoredInstances(group, crowd.arms, crowdMaterial(uniforms, 'arms'), armMatrices, armColors);
+  return centers;
 }
 
 function addInstanced(
@@ -857,7 +1166,10 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
   group.add(buildTerrainGround(track, palette, terrain, groundMaps));
 
   addScenery(group, track, palette, (x, z) => terrain.heightAt(x, z));
-  addGrandstands(group, track, makeCrowdTexture());
+  const crowdUniforms: CrowdUniforms = { uTime: { value: 0 }, uExcite: { value: 0.35 } };
+  const crowdCenters = addGrandstands(group, track, crowdUniforms);
+  (group.userData as { crowdUniforms?: CrowdUniforms; crowdCenters?: THREE.Vector3[] }).crowdUniforms = crowdUniforms;
+  (group.userData as { crowdUniforms?: CrowdUniforms; crowdCenters?: THREE.Vector3[] }).crowdCenters = crowdCenters;
 
   const fogColor = wet ? (night ? '#07101a' : '#9eb3c2') : night ? '#050912' : palette === 'desert' ? '#c6b28d' : '#b9cedb';
   const fog = new THREE.Fog(fogColor, Math.max(220, size * 0.35), Math.max(1200, size * 2.4));

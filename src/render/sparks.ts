@@ -132,7 +132,7 @@ export class SparkSystem {
     this.geometry.setDrawRange(0, lines * 2);
   }
 
-  private spawn(car: RaceCar, kmh: number): void {
+  private allocateSpark(): Spark {
     let spark: Spark;
     if (this.sparks.length < MAX_SPARKS) {
       spark = { life: 0, maxLife: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ground: 0, heat: 1 };
@@ -149,6 +149,42 @@ export class SparkSystem {
         }
       }
     }
+    return spark;
+  }
+
+  /** A short burst of hot embers from an exhaust backfire. */
+  burst(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    baseVx: number,
+    baseVy: number,
+    baseVz: number,
+    ground: number,
+    count: number,
+    speed = 1,
+  ): void {
+    for (let k = 0; k < count; k++) {
+      const spark = this.allocateSpark();
+      const speedOut = (2.2 + Math.random() * 5.5) * speed;
+      spark.x = x + (Math.random() - 0.5) * 0.08;
+      spark.y = y + (Math.random() - 0.5) * 0.08;
+      spark.z = z + (Math.random() - 0.5) * 0.08;
+      spark.ground = ground;
+      spark.vx = baseVx * 0.72 + dirX * speedOut + (Math.random() - 0.5) * 2.2;
+      spark.vz = baseVz * 0.72 + dirZ * speedOut + (Math.random() - 0.5) * 2.2;
+      spark.vy = baseVy * 0.6 + dirY * speedOut + 0.8 + Math.random() * 2.2;
+      spark.maxLife = 0.16 + Math.random() * 0.26;
+      spark.life = spark.maxLife;
+      spark.heat = 0.55 + Math.random() * 0.45;
+    }
+  }
+
+  private spawn(car: RaceCar, kmh: number): void {
+    const spark = this.allocateSpark();
     const fx = Math.sin(car.heading);
     const fz = Math.cos(car.heading);
     const rx = Math.cos(car.heading);

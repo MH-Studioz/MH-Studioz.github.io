@@ -14,6 +14,7 @@ import type { TrackData } from '../tracks/types';
 import { CameraRig, type CameraMode } from './cameraRig';
 import { CarVisual } from './carVisual';
 import { buildEnvironment } from './environment';
+import { FlameSystem } from './fire';
 import { SmokeSystem } from './smoke';
 import { SparkSystem } from './sparks';
 import { buildRacingLineMesh, buildTrackGroup } from './trackMesh';
@@ -177,6 +178,10 @@ export class RaceRenderer {
   private readonly lensPass: ShaderPass;
   private readonly smoke: SmokeSystem;
   private readonly sparks = new SparkSystem();
+  private readonly flames = new FlameSystem();
+  private crowdUniforms: { uTime: { value: number }; uExcite: { value: number } } | null = null;
+  private crowdCenters: THREE.Vector3[] = [];
+  private crowdExcite = 0.35;
   private windFlags: THREE.MeshStandardMaterial[] = [];
   private windTime = 0;
   private lensTime = 0;
@@ -237,9 +242,18 @@ export class RaceRenderer {
     this.wetWeather = weather === 'wet';
     this.smoke = new SmokeSystem(this.wetWeather);
     const environment = buildEnvironment(track, weather === 'wet');
-    this.rain = (environment.userData as { rain?: THREE.LineSegments }).rain ?? null;
-    this.sunPosition = (environment.userData as { sunPosition?: THREE.Vector3 }).sunPosition ?? null;
-    this.skyMaterial = (environment.userData as { skyMaterial?: THREE.ShaderMaterial }).skyMaterial ?? null;
+    const envData = environment.userData as {
+      rain?: THREE.LineSegments;
+      sunPosition?: THREE.Vector3;
+      skyMaterial?: THREE.ShaderMaterial;
+      crowdUniforms?: { uTime: { value: number }; uExcite: { value: number } };
+      crowdCenters?: THREE.Vector3[];
+    };
+    this.rain = envData.rain ?? null;
+    this.sunPosition = envData.sunPosition ?? null;
+    this.skyMaterial = envData.skyMaterial ?? null;
+    this.crowdUniforms = envData.crowdUniforms ?? null;
+    this.crowdCenters = envData.crowdCenters ?? [];
     this.applySkyQuality();
     const fog = (environment.userData as { fog?: THREE.Fog }).fog;
     if (fog) this.scene.fog = fog;
@@ -257,6 +271,7 @@ export class RaceRenderer {
     this.scene.add(this.trackGroup);
     this.scene.add(this.sparks.object);
     this.scene.add(this.smoke.object);
+    this.scene.add(this.flames.object);
 
     this.rig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
 
@@ -394,6 +409,7 @@ export class RaceRenderer {
     }
     this.sparks.update(dt, cars, playerIndex);
     this.smoke.update(dt, cars, playerIndex);
+    this.flames.update(dt, cars, playerIndex, this.visuals, this.rig.camera, this.sparks, this.smoke);
     this.lensTime += dt;
     this.windTime += dt;
     if (this.skyMaterial) this.skyMaterial.uniforms.uTime.value = this.windTime;
@@ -403,6 +419,19 @@ export class RaceRenderer {
     }
     const player = cars[playerIndex];
     const playerKmh = player ? Math.abs(player.speedKmh) : 0;
+    if (this.crowdUniforms) {
+      this.crowdUniforms.uTime.value = this.windTime;
+      let nearest = Infinity;
+      if (player) {
+        for (const center of this.crowdCenters) {
+          nearest = Math.min(nearest, Math.hypot(player.pos.x - center.x, player.pos.z - center.z));
+        }
+      }
+      const proximity = nearest === Infinity ? 0.4 : 1 - THREE.MathUtils.smoothstep(nearest, 18, 95);
+      const target = Math.min(1, Math.max(0.32, proximity) + Math.min(0.22, playerKmh / 1300));
+      this.crowdExcite += (target - this.crowdExcite) * Math.min(1, dt * 2.2);
+      this.crowdUniforms.uExcite.value = this.crowdExcite;
+    }
     this.blurPass.uniforms.uStrength.value = THREE.MathUtils.smoothstep(playerKmh, 65, 300) * 0.044;
     if (player) {
       // At 40 km/h a 42 m look-ahead points most of the way around a hairpin
@@ -822,6 +851,7 @@ export class RaceRenderer {
     this.removeGhost();
     this.sparks.dispose();
     this.smoke.dispose();
+    this.flames.dispose();
     this.composer.dispose();
     for (const visual of this.remoteVisuals.values()) this.scene.remove(visual.group);
     this.remoteVisuals.clear();

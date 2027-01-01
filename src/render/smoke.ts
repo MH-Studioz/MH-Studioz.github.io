@@ -181,7 +181,7 @@ export class SmokeSystem {
     this.geometry.setDrawRange(0, active);
   }
 
-  private spawn(car: RaceCar, kmh: number, kind: PuffKind): void {
+  private allocatePuff(): Puff {
     let puff: Puff;
     if (this.puffs.length < MAX_PUFFS) {
       puff = {
@@ -201,6 +201,32 @@ export class SmokeSystem {
         }
       }
     }
+    return puff;
+  }
+
+  /** Dark, lazy smoke left behind by an exhaust backfire. */
+  exhaustPuff(x: number, y: number, z: number, vx: number, vy: number, vz: number, scale = 1): void {
+    const puff = this.allocatePuff();
+    puff.x = x;
+    puff.y = y;
+    puff.z = z;
+    puff.vx = vx + (Math.random() - 0.5) * 0.9;
+    puff.vy = vy + 0.25 + Math.random() * 0.5;
+    puff.vz = vz + (Math.random() - 0.5) * 0.9;
+    puff.tintR = 0.16 + Math.random() * 0.07;
+    puff.tintG = 0.17 + Math.random() * 0.07;
+    puff.tintB = 0.2 + Math.random() * 0.07;
+    puff.alpha = 0.24 + Math.random() * 0.12;
+    puff.size0 = 0.12 * scale;
+    puff.size1 = (0.8 + Math.random() * 0.55) * scale;
+    puff.maxLife = 0.45 + Math.random() * 0.5;
+    puff.drag = 1.8;
+    puff.rise = 0.85;
+    puff.life = puff.maxLife;
+  }
+
+  private spawn(car: RaceCar, kmh: number, kind: PuffKind): void {
+    const puff = this.allocatePuff();
     const fx = Math.sin(car.heading);
     const fz = Math.cos(car.heading);
     const rx = Math.cos(car.heading);

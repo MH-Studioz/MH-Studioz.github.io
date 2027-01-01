@@ -22,12 +22,24 @@ export interface ForgeContext {
   addHelmet: (x: number, y: number, z: number) => void;
 }
 
+export interface ExhaustOutlet {
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  radius: number;
+}
+
 export interface ForgeResult {
   root: THREE.Group;
   frontWing?: THREE.Object3D;
   rearWing?: THREE.Object3D;
   drsFlap?: THREE.Object3D;
   endplates: THREE.Object3D[];
+  /** Tailpipe exits in the car's local frame, used by the flame system. */
+  exhausts: ExhaustOutlet[];
 }
 
 type Mat = THREE.Material;
@@ -186,7 +198,7 @@ function redRainLight(): THREE.MeshStandardMaterial {
 }
 
 function makeResult(root: THREE.Group): ForgeResult {
-  return { root, endplates: [] };
+  return { root, endplates: [], exhausts: [] };
 }
 
 /** Entry point: pick the builder named by the class blueprint. */
@@ -410,6 +422,7 @@ function buildOpenWheel(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
     bore.position.set(side * 0.09, exhaustY, tailZ - 0.132);
     bore.rotation.y = Math.PI;
     root.add(bore);
+    out.exhausts.push({ x: side * 0.09, y: exhaustY, z: tailZ - 0.142, dx: 0, dy: 0, dz: -1, radius: 0.048 });
   }
   if (kw.has('camera-pods')) {
     for (const side of [-1, 1]) root.add(box(0.09, 0.05, 0.12, secondary, side * 0.2, o.airboxTop + 0.035, o.airboxZ - 0.1));
@@ -497,6 +510,7 @@ function buildCoupe(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
       pipe.rotation.z = Math.PI / 2;
       pipe.position.set(side * 0.96, 0.33, -0.94);
       root.add(pipe);
+      out.exhausts.push({ x: side * 1.07, y: 0.33, z: -0.94, dx: side, dy: 0, dz: 0, radius: 0.054 });
     }
   }
 
@@ -633,6 +647,7 @@ function buildHypercar(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
     bore.position.set(0, 0.5, -2.452);
     bore.rotation.y = Math.PI;
     root.add(bore);
+    out.exhausts.push({ x: 0, y: 0.5, z: -2.462, dx: 0, dy: 0, dz: -1, radius: 0.06 });
   }
 
   for (const front of [true, false]) {
@@ -773,6 +788,7 @@ function buildPrototype(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
   bore.position.set(0, 0.48, -2.522);
   bore.rotation.y = Math.PI;
   root.add(bore);
+  out.exhausts.push({ x: 0, y: 0.48, z: -2.532, dx: 0, dy: 0, dz: -1, radius: 0.06 });
 
   for (const front of [true, false]) {
     for (const side of [-1, 1]) {
@@ -859,6 +875,7 @@ function buildSedan(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
       pipe.rotation.z = Math.PI / 2;
       pipe.position.set(side * 0.96, 0.33, -1.0);
       root.add(pipe);
+      out.exhausts.push({ x: side * 1.07, y: 0.33, z: -1.0, dx: side, dy: 0, dz: 0, radius: 0.054 });
     }
   }
 
@@ -951,6 +968,7 @@ function buildHatch(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
       pipe.rotation.z = Math.PI / 2;
       pipe.position.set(side * 0.93, 0.32, 0.76);
       root.add(pipe);
+      out.exhausts.push({ x: side * 1.03, y: 0.32, z: 0.76, dx: side, dy: 0, dz: 0, radius: 0.05 });
     }
   }
 
@@ -1072,6 +1090,7 @@ function buildPickup(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
   exhaust.rotation.x = Math.PI / 2;
   exhaust.position.set(0.62, 0.46, -2.96);
   root.add(exhaust);
+  out.exhausts.push({ x: 0.62, y: 0.46, z: -3.08, dx: 0, dy: 0, dz: -1, radius: 0.062 });
 
   // Flares, side steps, handles, mirrors and badges.
   for (const side of [-1, 1]) {
@@ -1155,6 +1174,7 @@ function buildKart(spec: KeywordCarSpec, ctx: ForgeContext): ForgeResult {
     exhaustBore.position.set(0.12, 0.3, -1.161);
     exhaustBore.rotation.y = Math.PI;
     root.add(exhaustBore);
+    out.exhausts.push({ x: 0.12, y: 0.3, z: -1.17, dx: 0, dy: 0, dz: -1, radius: 0.042 });
   }
   const wheel = mesh(new THREE.TorusGeometry(0.19, 0.025, 8, 28), carbon);
   wheel.rotation.x = Math.PI / 2;
