@@ -453,7 +453,7 @@ export class AIDriver {
         this.stuckTimer = 0;
         this.reverseCooldown = 2.2;
       }
-      // Full reverse, not 62%: the off-track drag is 2.4 kN, so a part-throttle
+      // Full reverse, not 62%: off-track drag is heavy, so a part-throttle
       // reverse could not pull a beached prototype out of the gravel and the
       // car sat at 1.6 km/h until the race was over.
       this.cachedInput = { throttle: 1, brake: 0, steer, reverse: true };

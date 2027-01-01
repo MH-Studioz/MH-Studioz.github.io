@@ -181,7 +181,7 @@ export class RaceRenderer {
   private readonly flames: FlameSystem;
   private crowdUniforms: { uTime: { value: number }; uExcite: { value: number } } | null = null;
   private crowdCenters: THREE.Vector3[] = [];
-  private crowdArms: THREE.InstancedMesh | null = null;
+  private crowdArms: THREE.InstancedMesh[] = [];
   private crowdExcite = 0.35;
   private windFlags: THREE.MeshStandardMaterial[] = [];
   private windTime = 0;
@@ -250,14 +250,14 @@ export class RaceRenderer {
       skyMaterial?: THREE.ShaderMaterial;
       crowdUniforms?: { uTime: { value: number }; uExcite: { value: number } };
       crowdCenters?: THREE.Vector3[];
-      crowdArms?: THREE.InstancedMesh | null;
+      crowdArms?: THREE.InstancedMesh[] | null;
     };
     this.rain = envData.rain ?? null;
     this.sunPosition = envData.sunPosition ?? null;
     this.skyMaterial = envData.skyMaterial ?? null;
     this.crowdUniforms = envData.crowdUniforms ?? null;
     this.crowdCenters = envData.crowdCenters ?? [];
-    this.crowdArms = envData.crowdArms ?? null;
+    this.crowdArms = envData.crowdArms ?? [];
     this.applySkyQuality();
     const fog = (environment.userData as { fog?: THREE.Fog }).fog;
     if (fog) this.scene.fog = fog;
@@ -633,14 +633,14 @@ export class RaceRenderer {
       this.renderer.setPixelRatio(1);
       this.syncComposerSize();
       this.applySkyQuality();
-      if (this.crowdArms) this.crowdArms.visible = false;
+      for (const arms of this.crowdArms) arms.visible = false;
       this.flames.setLowDetail(true);
     } else if (avg < 0.019 && this.qualityLow) {
       this.qualityLow = false;
       this.renderer.setPixelRatio(native);
       this.syncComposerSize();
       this.applySkyQuality();
-      if (this.crowdArms) this.crowdArms.visible = true;
+      for (const arms of this.crowdArms) arms.visible = true;
       this.flames.setLowDetail(this.coarsePointer);
     }
   }

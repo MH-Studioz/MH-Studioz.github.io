@@ -97,36 +97,28 @@ function makeTerrainField(track: TrackData, palette: Palette): TerrainField {
   };
 }
 
-/** A displaced, vertex-coloured ground plane with real rolling hills. */
+/**
+ * Displaced, vertex-coloured ground with real rolling hills. It is split into
+ * square tiles so each carries a tight bounding sphere and the camera can cull
+ * the ground behind it instead of drawing the whole 5.2 km plane every frame.
+ */
 function buildTerrainGround(
   track: TrackData,
   palette: Palette,
   terrain: TerrainField,
   ground: PbrSurface | null,
-): THREE.Mesh {
+): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'terrain-ground';
+  const tiles = 4;
   const segments = 196;
   const span = 5200;
-  const geo = new THREE.PlaneGeometry(span, span, segments, segments);
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(track.center.x, 0, track.center.z);
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
+  const tileSpan = span / tiles;
+  const tileSegments = Math.round(segments / tiles);
   const tint = GROUND_TINTS[palette];
   const amplitude = TERRAIN_AMPLITUDE[palette];
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const h = terrain.heightAt(x, z);
-    pos.setY(i, h);
-    const rise = Math.max(0, Math.min(1, (h + 0.06) / Math.max(1, amplitude * 0.9)));
-    const ripple = 0.92 + 0.08 * Math.sin(x * 0.045 + z * 0.06) + 0.04 * Math.sin(x * 0.019 - z * 0.027);
-    const shade = (0.82 + 0.22 * rise) * ripple;
-    colors[i * 3] = Math.min(1, tint[0] * shade + rise * 0.08);
-    colors[i * 3 + 1] = Math.min(1, tint[1] * shade + rise * 0.06);
-    colors[i * 3 + 2] = Math.min(1, tint[2] * shade * (1 - rise * 0.15));
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
+  const originX = track.center.x - span / 2;
+  const originZ = track.center.z - span / 2;
   const mat = new THREE.MeshStandardMaterial({
     map: ground?.map ?? null,
     normalMap: ground?.normalMap ?? null,
@@ -136,10 +128,48 @@ function buildTerrainGround(
     roughness: 1,
     metalness: 0.01,
   });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = 'terrain-ground';
-  mesh.receiveShadow = true;
-  return mesh;
+  for (let tx = 0; tx < tiles; tx++) {
+    for (let tz = 0; tz < tiles; tz++) {
+      const cx = originX + (tx + 0.5) * tileSpan;
+      const cz = originZ + (tz + 0.5) * tileSpan;
+      const geo = new THREE.PlaneGeometry(tileSpan, tileSpan, tileSegments, tileSegments);
+      geo.rotateX(-Math.PI / 2);
+      geo.translate(cx, 0, cz);
+      const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+      const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+      const colors = new Float32Array(pos.count * 3);
+      const normals = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const z = pos.getZ(i);
+        const h = terrain.heightAt(x, z);
+        pos.setY(i, h);
+        const rise = Math.max(0, Math.min(1, (h + 0.06) / Math.max(1, amplitude * 0.9)));
+        const ripple = 0.92 + 0.08 * Math.sin(x * 0.045 + z * 0.06) + 0.04 * Math.sin(x * 0.019 - z * 0.027);
+        const shade = (0.82 + 0.22 * rise) * ripple;
+        colors[i * 3] = Math.min(1, tint[0] * shade + rise * 0.08);
+        colors[i * 3 + 1] = Math.min(1, tint[1] * shade + rise * 0.06);
+        colors[i * 3 + 2] = Math.min(1, tint[2] * shade * (1 - rise * 0.15));
+        // Keep the shared grass texture continuous across tile seams.
+        uv.setXY(i, (x - originX) / span, (z - originZ) / span);
+        // Normals from the height field, so tile borders shade without a seam.
+        const eps = 4;
+        const nx = terrain.heightAt(x - eps, z) - terrain.heightAt(x + eps, z);
+        const nz = terrain.heightAt(x, z - eps) - terrain.heightAt(x, z + eps);
+        const len = Math.hypot(nx, eps * 2, nz) || 1;
+        normals[i * 3] = nx / len;
+        normals[i * 3 + 1] = (eps * 2) / len;
+        normals[i * 3 + 2] = nz / len;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+  }
+  return group;
 }
 
 interface SkyLook {
@@ -428,6 +458,7 @@ function addColoredInstances(
   }
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.computeBoundingSphere();
   mesh.receiveShadow = true;
   group.add(mesh);
   return mesh;
@@ -622,6 +653,24 @@ function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUni
   const concreteColor = new THREE.Color('#c3c6cb');
   const frameColor = new THREE.Color('#6f757e');
   const wallColor = new THREE.Color('#969ba2');
+  const centers: THREE.Vector3[] = [];
+  const accentCycle = ['#d90429', '#f2f2f2', '#1f4fa3', '#f2f2f2', '#111418', '#ffd23f'];
+  const accentColors = accentCycle.map((hex) => new THREE.Color(hex));
+  const concreteMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, metalness: 0.04 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.66, metalness: 0.08 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.52, metalness: 0.5 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.86, metalness: 0.05 });
+  const fasciaMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.52, metalness: 0.12 });
+  const stripMat = new THREE.MeshBasicMaterial({ color: '#fff1cf', toneMapped: false });
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const crowd = buildCrowdGeometry(lowDetail);
+  const torsoMat = crowdMaterial(uniforms, 'body');
+  const headMat = crowdMaterial(uniforms, 'head', true);
+  const armMat = crowdMaterial(uniforms, 'arms');
+  const crowdArms: THREE.InstancedMesh[] = [];
+  // Structure stays in one set of instanced meshes: it is only a few thousand
+  // low-poly boxes, so its draw calls cost more than always drawing it. The
+  // crowd is the heavy part and is split per stand below.
   const tierMatrices: THREE.Matrix4[] = [];
   const tierColors: THREE.Color[] = [];
   const seatMatrices: THREE.Matrix4[] = [];
@@ -637,19 +686,21 @@ function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUni
   const hoardingMatrices: THREE.Matrix4[] = [];
   const hoardingColors: THREE.Color[] = [];
   const lightMatrices: THREE.Matrix4[] = [];
-  const torsoMatrices: THREE.Matrix4[] = [];
-  const torsoColors: THREE.Color[] = [];
-  const headMatrices: THREE.Matrix4[] = [];
-  const headColors: THREE.Color[] = [];
-  const armMatrices: THREE.Matrix4[] = [];
-  const armColors: THREE.Color[] = [];
-  const centers: THREE.Vector3[] = [];
-  const accentCycle = ['#d90429', '#f2f2f2', '#1f4fa3', '#f2f2f2', '#111418', '#ffd23f'];
-  const accentColors = accentCycle.map((hex) => new THREE.Color(hex));
 
   for (let si = 0; si < sites.length; si++) {
     const site = sites[si];
     const { start, side } = site;
+    // One crowd chunk per stand: every mesh has bounds around this stand only,
+    // so spectators behind the camera or far out of view are skipped instead
+    // of being drawn with the rest of the circuit.
+    const siteGroup = new THREE.Group();
+    siteGroup.name = `grandstand-${si}`;
+    const torsoMatrices: THREE.Matrix4[] = [];
+    const torsoColors: THREE.Color[] = [];
+    const headMatrices: THREE.Matrix4[] = [];
+    const headColors: THREE.Color[] = [];
+    const armMatrices: THREE.Matrix4[] = [];
+    const armColors: THREE.Color[] = [];
     const seatA = SEAT_COLORS[si % SEAT_COLORS.length];
     const seatB = SEAT_COLORS[(si + 2) % SEAT_COLORS.length];
     const occupancy = lowDetail
@@ -773,16 +824,16 @@ function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUni
       const face = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 1.15), signMat);
       face.position.z = 0.06;
       signGroup.add(face);
-      group.add(signGroup);
+      siteGroup.add(signGroup);
     }
+
+    addColoredInstances(siteGroup, crowd.torso, torsoMat, torsoMatrices, torsoColors);
+    addColoredInstances(siteGroup, crowd.head, headMat, headMatrices, headColors);
+    const armsMesh = addColoredInstances(siteGroup, crowd.arms, armMat, armMatrices, armColors);
+    if (armsMesh) crowdArms.push(armsMesh);
+    group.add(siteGroup);
   }
 
-  const concreteMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, metalness: 0.04 });
-  const seatMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.66, metalness: 0.08 });
-  const frameMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.52, metalness: 0.5 });
-  const wallMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.86, metalness: 0.05 });
-  const fasciaMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.52, metalness: 0.12 });
-  const unitBox = new THREE.BoxGeometry(1, 1, 1);
   addColoredInstances(group, unitBox, concreteMat, tierMatrices, tierColors);
   addColoredInstances(group, unitBox, seatMat, seatMatrices, seatColors);
   addColoredInstances(group, unitBox, frameMat, roofMatrices, roofColors);
@@ -790,16 +841,9 @@ function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUni
   addColoredInstances(group, unitBox, wallMat, wallMatrices, wallColors);
   addColoredInstances(group, unitBox, fasciaMat, fasciaMatrices, fasciaColors);
   addColoredInstances(group, unitBox, fasciaMat, hoardingMatrices, hoardingColors);
-  if (lightMatrices.length > 0) {
-    const stripMat = new THREE.MeshBasicMaterial({ color: '#fff1cf', toneMapped: false });
-    addInstanced(group, unitBox, stripMat, lightMatrices);
-  }
+  if (lightMatrices.length > 0) addInstanced(group, unitBox, stripMat, lightMatrices);
 
-  const crowd = buildCrowdGeometry(lowDetail);
-  addColoredInstances(group, crowd.torso, crowdMaterial(uniforms, 'body'), torsoMatrices, torsoColors);
-  addColoredInstances(group, crowd.head, crowdMaterial(uniforms, 'head', true), headMatrices, headColors);
-  const armsMesh = addColoredInstances(group, crowd.arms, crowdMaterial(uniforms, 'arms'), armMatrices, armColors);
-  if (armsMesh) (group.userData as { crowdArms?: THREE.InstancedMesh }).crowdArms = armsMesh;
+  (group.userData as { crowdArms?: THREE.InstancedMesh[] }).crowdArms = crowdArms;
   return centers;
 }
 
@@ -814,6 +858,7 @@ function addInstanced(
   const mesh = new THREE.InstancedMesh(geometry, material, transforms.length);
   transforms.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
   mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
   mesh.castShadow = castShadow;
   mesh.receiveShadow = true;
   group.add(mesh);
@@ -900,10 +945,17 @@ function addScenery(
     new THREE.MeshStandardMaterial({ color: '#365b2c', roughness: 0.95 }),
     new THREE.MeshStandardMaterial({ color: '#1f3a20', roughness: 0.95 }),
   ];
-  const trunks: THREE.Matrix4[] = [];
-  const crowns: THREE.Matrix4[][] = [[], [], []];
-  const bushes: THREE.Matrix4[] = [];
+  // Trees are grouped into lap sectors so each sector gets its own bounds and
+  // the ones behind the camera are culled.
+  const sectorCount = 6;
+  const freshBuckets = (): THREE.Matrix4[][] =>
+    Array.from({ length: sectorCount }, () => [] as THREE.Matrix4[]);
+  const trunks = freshBuckets();
+  const crowns = Array.from({ length: sectorCount }, () => [[], [], []] as THREE.Matrix4[][]);
+  const bushes = freshBuckets();
   const hills: THREE.Matrix4[] = [];
+  const sectorOfSample = (index: number): number =>
+    Math.min(sectorCount - 1, Math.floor((index / samples.length) * sectorCount));
   const dummy = new THREE.Object3D();
   const monza = /monza/i.test(`${track.name} ${track.location}`);
   // Monza is a park circuit: pack the Royal Park with trees instead of the
@@ -928,38 +980,40 @@ function addScenery(
     if (!clearOfTrack(x, z)) continue;
     const h = 4 + rng() * 8;
     const groundY = Math.max(sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06, terrainHeight(x, z));
+    const sec = sectorOfSample(sample.index);
     dummy.position.set(x, groundY + h * 0.25, z);
     dummy.rotation.set(0, rng() * Math.PI, 0);
     dummy.scale.set(1, h * 0.5, 1);
     dummy.updateMatrix();
-    trunks.push(dummy.matrix.clone());
+    trunks[sec].push(dummy.matrix.clone());
     dummy.position.set(x, groundY + h * 0.72, z);
     dummy.scale.set(h * 0.55, h, h * 0.55);
     dummy.updateMatrix();
-    crowns[i % 3].push(dummy.matrix.clone());
+    crowns[sec][i % 3].push(dummy.matrix.clone());
     if (i % 5 === 0) {
       dummy.position.set(x + (rng() - 0.5) * 8, groundY + 0.35, z + (rng() - 0.5) * 8);
       dummy.rotation.set(0, rng() * Math.PI, 0);
       dummy.scale.set(0.7 + rng() * 0.8, 0.45 + rng() * 0.5, 0.7 + rng() * 0.8);
       dummy.updateMatrix();
-      bushes.push(dummy.matrix.clone());
+      bushes[sec].push(dummy.matrix.clone());
     }
   }
-  addInstanced(group, new THREE.CylinderGeometry(0.18, 0.26, 1, 5), trunkMat, trunks, true);
-  crowns.forEach((transforms, i) => addInstanced(group, new THREE.ConeGeometry(0.34, 1, 6), leafMats[i], transforms, true));
-  addInstanced(
-    group,
-    new THREE.SphereGeometry(1, 7, 5),
-    new THREE.MeshStandardMaterial({ color: '#31502b', roughness: 0.95 }),
-    bushes,
-  );
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.26, 1, 5);
+  const crownGeo = new THREE.ConeGeometry(0.34, 1, 6);
+  const bushGeo = new THREE.SphereGeometry(1, 7, 5);
+  const bushMat = new THREE.MeshStandardMaterial({ color: '#31502b', roughness: 0.95 });
+  for (let s = 0; s < sectorCount; s++) {
+    addInstanced(group, trunkGeo, trunkMat, trunks[s], true);
+    crowns[s].forEach((transforms, i) => addInstanced(group, crownGeo, leafMats[i], transforms, true));
+    addInstanced(group, bushGeo, bushMat, bushes[s]);
+  }
 
   if (monza) {
     // Tall cypress rows and umbrella pines: the two silhouettes that make the
     // Royal Park read as Monza from any camera angle.
-    const cypress: THREE.Matrix4[] = [];
-    const pineTrunks: THREE.Matrix4[] = [];
-    const pineCrowns: THREE.Matrix4[] = [];
+    const cypress = freshBuckets();
+    const pineTrunks = freshBuckets();
+    const pineCrowns = freshBuckets();
     for (let i = 0; i < 180; i++) {
       const sample = samples[Math.floor(rng() * samples.length)];
       const side = rng() < 0.5 ? -1 : 1;
@@ -970,11 +1024,12 @@ function addScenery(
       if (!clearOfTrack(x, z)) continue;
       const h = 9 + rng() * 8;
       const groundY = Math.max(sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06, terrainHeight(x, z));
+      const sec = sectorOfSample(sample.index);
       dummy.position.set(x, groundY + h * 0.5, z);
       dummy.rotation.set(0, rng() * Math.PI, 0);
       dummy.scale.set(h * 0.19, h, h * 0.19);
       dummy.updateMatrix();
-      cypress.push(dummy.matrix.clone());
+      cypress[sec].push(dummy.matrix.clone());
     }
     for (let i = 0; i < 70; i++) {
       const sample = samples[Math.floor(rng() * samples.length)];
@@ -986,26 +1041,27 @@ function addScenery(
       if (!clearOfTrack(x, z)) continue;
       const h = 12 + rng() * 9;
       const groundY = Math.max(sample.pos.y * Math.max(0, 1 - (offset - 6) / 115) - 0.06, terrainHeight(x, z));
+      const sec = sectorOfSample(sample.index);
       dummy.position.set(x, groundY + h * 0.32, z);
       dummy.rotation.set(0, rng() * Math.PI, 0);
       dummy.scale.set(0.5, h * 0.64, 0.5);
       dummy.updateMatrix();
-      pineTrunks.push(dummy.matrix.clone());
+      pineTrunks[sec].push(dummy.matrix.clone());
       dummy.position.set(x, groundY + h * 0.78, z);
       dummy.scale.set(h * 0.62, h * 0.24, h * 0.62);
       dummy.updateMatrix();
-      pineCrowns.push(dummy.matrix.clone());
+      pineCrowns[sec].push(dummy.matrix.clone());
     }
     const darkLeaf = new THREE.MeshStandardMaterial({ color: '#17351f', roughness: 0.96 });
-    addInstanced(group, new THREE.ConeGeometry(0.5, 1, 5), darkLeaf, cypress, true);
-    addInstanced(group, new THREE.CylinderGeometry(0.16, 0.24, 1, 5), trunkMat, pineTrunks, true);
-    addInstanced(
-      group,
-      new THREE.SphereGeometry(1, 8, 6),
-      new THREE.MeshStandardMaterial({ color: '#2c4a28', roughness: 0.95 }),
-      pineCrowns,
-      true,
-    );
+    const pineCrownMat = new THREE.MeshStandardMaterial({ color: '#2c4a28', roughness: 0.95 });
+    const cypressGeo = new THREE.ConeGeometry(0.5, 1, 5);
+    const pineTrunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1, 5);
+    const pineCrownGeo = new THREE.SphereGeometry(1, 8, 6);
+    for (let s = 0; s < sectorCount; s++) {
+      addInstanced(group, cypressGeo, darkLeaf, cypress[s], true);
+      addInstanced(group, pineTrunkGeo, trunkMat, pineTrunks[s], true);
+      addInstanced(group, pineCrownGeo, pineCrownMat, pineCrowns[s], true);
+    }
   }
   const hillMat = new THREE.MeshStandardMaterial({ color: '#3d5237', roughness: 1, flatShading: true });
   for (let i = 0; i < 12; i++) {

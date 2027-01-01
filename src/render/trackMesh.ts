@@ -28,6 +28,16 @@ function barrierAt(sample: TrackSample, side: 1 | -1): number {
   return side > 0 ? sample.barrierRight : sample.barrierLeft;
 }
 
+/** Cumulative lap distance at each sample row (row n wraps back to sample 0). */
+function cumulativeDistances(track: TrackData): Float64Array {
+  const n = track.samples.length;
+  const dist = new Float64Array(n + 1);
+  for (let i = 1; i <= n; i++) {
+    dist[i] = dist[i - 1] + track.samples[i - 1].pos.distanceTo(track.samples[i % n].pos);
+  }
+  return dist;
+}
+
 /**
  * Ribbon that follows the per-sample width, so a stretch narrowed to fit
  * beside another part of the lap keeps its asphalt inside its own barriers.
@@ -72,9 +82,60 @@ function buildRibbon(
 }
 
 /**
+ * The full-lap ribbon split into sections, each with its own bounds so the
+ * renderer culls the road behind the camera and on the far side of the lap.
+ */
+function buildRibbonChunks(
+  track: TrackData,
+  edges: (s: TrackSample) => [number, number],
+  lift: number,
+  material: THREE.Material,
+  uvScale = 7,
+  maxChunks = 4,
+): THREE.Group {
+  const group = new THREE.Group();
+  const samples = track.samples;
+  const n = samples.length;
+  const dist = cumulativeDistances(track);
+  const chunks = Math.max(1, Math.min(maxChunks, Math.floor(n / 48)));
+  for (let c = 0; c < chunks; c++) {
+    const from = Math.floor((c * n) / chunks);
+    const to = c === chunks - 1 ? n : Math.floor(((c + 1) * n) / chunks);
+    const rows = to - from + 1;
+    const positions = new Float32Array(rows * 2 * 3);
+    const uvs = new Float32Array(rows * 2 * 2);
+    const indices: number[] = [];
+    for (let r = 0; r < rows; r++) {
+      const i = from + r;
+      const s = samples[i % n];
+      const [left, right] = edges(s);
+      const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, left).addScaledVector(s.up, lift);
+      const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, right).addScaledVector(s.up, lift);
+      positions.set([a.x, a.y, a.z, b.x, b.y, b.z], r * 6);
+      uvs.set([left / uvScale, dist[i] / uvScale, right / uvScale, dist[i] / uvScale], r * 4);
+      if (r < rows - 1) {
+        const k = r * 2;
+        indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
+}
+
+/**
  * A single run of apron between the asphalt edge and the barrier. `indexes`
  * lists the samples in order and may run past the end of the lap; the modulo
  * wraps them, so a trap that spans the start line is one continuous ribbon.
+ * Long runs are split into sections so they can be culled too.
  */
 function buildApronRibbon(
   track: TrackData,
@@ -82,40 +143,54 @@ function buildApronRibbon(
   indexes: number[],
   lift: number,
   material: THREE.Material,
-): THREE.Mesh {
+): THREE.Group {
+  const group = new THREE.Group();
   const samples = track.samples;
   const n = samples.length;
   const count = indexes.length;
-  const positions = new Float32Array(count * 2 * 3);
-  const uvs = new Float32Array(count * 2 * 2);
-  const indices: number[] = [];
-  let distance = 0;
-  for (let k = 0; k < count; k++) {
-    const s = samples[((indexes[k] % n) + n) % n];
-    if (k > 0) {
-      const prev = samples[((indexes[k - 1] % n) + n) % n];
-      distance += prev.pos.distanceTo(s.pos);
-    }
-    const edge = s.width / 2;
-    const outer = Math.max(edge + 0.2, barrierAt(s, side));
-    const [lo, hi] = side > 0 ? [edge, outer] : [-outer, -edge];
-    const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, lo).addScaledVector(s.up, lift);
-    const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, hi).addScaledVector(s.up, lift);
-    positions.set([a.x, a.y, a.z, b.x, b.y, b.z], k * 6);
-    uvs.set([lo / 8, distance / 8, hi / 8, distance / 8], k * 4);
-    if (k < count - 1) {
-      const q = k * 2;
-      indices.push(q, q + 2, q + 1, q + 1, q + 2, q + 3);
-    }
+  if (count < 2) return group;
+  const distAt = new Float64Array(count);
+  for (let k = 1; k < count; k++) {
+    const prev = samples[((indexes[k - 1] % n) + n) % n];
+    const cur = samples[((indexes[k] % n) + n) % n];
+    distAt[k] = distAt[k - 1] + prev.pos.distanceTo(cur.pos);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, material);
-  mesh.receiveShadow = true;
-  return mesh;
+  const segments = count - 1;
+  const chunks = Math.max(1, Math.min(4, Math.floor(segments / 48)));
+  let from = 0;
+  for (let c = 0; c < chunks; c++) {
+    const to = c === chunks - 1 ? count - 1 : Math.floor(((c + 1) * segments) / chunks);
+    const rows = to - from + 1;
+    const positions = new Float32Array(rows * 2 * 3);
+    const uvs = new Float32Array(rows * 2 * 2);
+    const indices: number[] = [];
+    for (let r = 0; r < rows; r++) {
+      const k = from + r;
+      const s = samples[((indexes[k] % n) + n) % n];
+      const edge = s.width / 2;
+      const outer = Math.max(edge + 0.2, barrierAt(s, side));
+      const [lo, hi] = side > 0 ? [edge, outer] : [-outer, -edge];
+      const a = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, lo).addScaledVector(s.up, lift);
+      const b = new THREE.Vector3().copy(s.pos).addScaledVector(s.right, hi).addScaledVector(s.up, lift);
+      positions.set([a.x, a.y, a.z, b.x, b.y, b.z], r * 6);
+      uvs.set([lo / 8, distAt[k] / 8, hi / 8, distAt[k] / 8], r * 4);
+      if (r < rows - 1) {
+        const q = r * 2;
+        indices.push(q, q + 2, q + 1, q + 1, q + 2, q + 3);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    from = to;
+  }
+  return group;
 }
 
 /** Contiguous sample runs where one side's barrier stands off further than the base run-off. */
@@ -211,54 +286,59 @@ function buildBarrierBand(
   top: number,
   material: THREE.Material,
   options?: BarrierBandOptions,
-): THREE.Mesh {
+): THREE.Group {
+  const group = new THREE.Group();
   const samples = track.samples;
   const n = samples.length;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const colors: number[] = [];
   const uvScale = options?.uvScale ?? 4;
+  const dist = cumulativeDistances(track);
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
   const d = new THREE.Vector3();
   const edge = (s: TrackSample, y: number, out: THREE.Vector3): THREE.Vector3 =>
     out.copy(s.pos).addScaledVector(s.right, side * barrierAt(s, side)).addScaledVector(s.up, y);
-  let distance = 0;
-  for (let i = 0; i < n; i++) {
-    const s = samples[i];
-    const next = samples[(i + 1) % n];
-    const length = s.pos.distanceTo(next.pos);
-    if (barrierGap(track, s, next, side)) {
-      distance += length;
-      continue;
+  const chunks = Math.max(1, Math.min(4, Math.floor(n / 48)));
+  for (let ch = 0; ch < chunks; ch++) {
+    const from = Math.floor((ch * n) / chunks);
+    const to = ch === chunks - 1 ? n : Math.floor(((ch + 1) * n) / chunks);
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const colors: number[] = [];
+    for (let i = from; i < to; i++) {
+      const s = samples[i];
+      const next = samples[(i + 1) % n];
+      const length = s.pos.distanceTo(next.pos);
+      if (barrierGap(track, s, next, side)) continue;
+      edge(s, bottom, a);
+      edge(s, top, b);
+      edge(next, bottom, c);
+      edge(next, top, d);
+      const u0 = dist[i] / uvScale;
+      const u1 = (dist[i] + length) / uvScale;
+      const v1 = (top - bottom) / uvScale;
+      positions.push(
+        a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z,
+        b.x, b.y, b.z, d.x, d.y, d.z, c.x, c.y, c.z,
+      );
+      uvs.push(u0, 0, u0, v1, u1, 0, u0, v1, u1, v1, u1, 0);
+      if (options?.colors) {
+        const col = options.colors(i);
+        for (let k = 0; k < 6; k++) colors.push(col.r, col.g, col.b);
+      }
     }
-    edge(s, bottom, a);
-    edge(s, top, b);
-    edge(next, bottom, c);
-    edge(next, top, d);
-    const u0 = distance / uvScale;
-    const u1 = (distance + length) / uvScale;
-    const v1 = (top - bottom) / uvScale;
-    positions.push(
-      a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z,
-      b.x, b.y, b.z, d.x, d.y, d.z, c.x, c.y, c.z,
-    );
-    uvs.push(u0, 0, u0, v1, u1, 0, u0, v1, u1, v1, u1, 0);
-    if (options?.colors) {
-      const col = options.colors(i);
-      for (let k = 0; k < 6; k++) colors.push(col.r, col.g, col.b);
-    }
-    distance += length;
+    if (positions.length === 0) continue;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    if (options?.colors) geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.receiveShadow = true;
+    group.add(mesh);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  if (options?.colors) geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, material);
-  mesh.receiveShadow = true;
-  return mesh;
+  return group;
 }
 
 function buildBarriers(track: TrackData): THREE.Group {
@@ -810,127 +890,14 @@ function addRallyDecor(group: THREE.Group, track: TrackData): void {
   }
 }
 
-function buildTerrain(track: TrackData): THREE.Mesh {
+function buildTerrain(track: TrackData): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'terrain';
   const samples = track.samples;
   const n = samples.length;
   const columns = [0, 12, 30, 65, 120];
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const uvs: number[] = [];
-  const noiseAt: number[] = [];
-  const indices: number[] = [];
+  const lapDist = cumulativeDistances(track);
   const color = new THREE.Color();
-  const rows = n + 1;
-  for (const side of [-1, 1]) {
-    const base = positions.length / 3;
-    let along = 0;
-    for (let i = 0; i < rows; i++) {
-      const s = samples[i % n];
-      if (i > 0) along += samples[(i - 1 + n) % n].pos.distanceTo(s.pos);
-      for (let c = 0; c < columns.length; c++) {
-        const lateral = side * (s.width / 2 + 3.05 + columns[c]);
-        const t = c / (columns.length - 1);
-        const noise =
-          Math.sin(i * 0.13 + c * 1.7) * 0.7 * t +
-          Math.sin(i * 0.031 + c * 3.1) * 1.8 * t;
-        positions.push(
-          s.pos.x + s.right.x * lateral,
-          0,
-          s.pos.z + s.right.z * lateral,
-        );
-        noiseAt.push(noise);
-        // UVs in 10 m tiles along the lap and across it: the old i/n * 18
-        // stretched one grass tile along 300 m of track.
-        uvs.push(along / 10, lateral / 10);
-        // The map now carries the surface colour, so vertex colour is a soft
-        // light/dark tint instead of a second green or tan multiplying it.
-        const shade = 0.86 + Math.sin(i * 0.19 + c) * 0.07 + t * 0.04;
-        if (track.surface === 'gravel') color.setRGB(0.95 * shade, 0.9 * shade, 0.82 * shade);
-        else color.setRGB(0.82 * shade, 0.94 * shade, 0.78 * shade);
-        colors.push(color.r, color.g, color.b);
-        if (i < rows - 1 && c < columns.length - 1) {
-          const k = base + i * columns.length + c;
-          indices.push(k, k + 1, k + columns.length, k + columns.length, k + 1, k + columns.length + 1);
-        }
-      }
-    }
-  }
-
-  // A terrain ribbon built from its own sample's elevation runs straight over
-  // any lower part of the lap it reaches: COTA's 40 m climb into Turn 1 is a
-  // shelf whose outer edge hangs above the start straight. Build every vertex
-  // from the nearest track section instead, so a hillside follows the road it is
-  // actually beside. Inside a road's footprint the terrain is dropped just below
-  // the asphalt, which also stops it poking through a banked or elevated corner.
-  for (let v = 0; v < positions.length / 3; v += 1) {
-    const x = positions[v * 3];
-    const z = positions[v * 3 + 2];
-    let nearest = samples[0];
-    let nearestDistSq = Infinity;
-    for (let i = 0; i < n; i += 1) {
-      const s = samples[i];
-      const dx = s.pos.x - x;
-      const dz = s.pos.z - z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < nearestDistSq) {
-        nearestDistSq = d2;
-        nearest = s;
-      }
-    }
-    const dist = Math.sqrt(nearestDistSq);
-    const lateral = lateralOffset(nearest, x, z);
-    const surface = surfaceHeight(nearest, lateral);
-    const lip = nearest.width / 2 + 3.05;
-    // The nearest sample is not always the right one at a tight loop: beside
-    // COTA's start/finish the nearest section is the higher final corner, and
-    // the terrain sat over the start straight. Drop the inner edge below the
-    // lowest road within 35 m so it can never cover asphalt.
-    let lowSurface = surface;
-    for (let i = 0; i < n; i += 1) {
-      const s = samples[i];
-      const dx = s.pos.x - x;
-      const dz = s.pos.z - z;
-      if (dx * dx + dz * dz < 30 * 30) lowSurface = Math.min(lowSurface, s.pos.y);
-    }
-    let y: number;
-    // A 120 m-wide ribbon on the inside of a tight loop can fold back over the
-    // next straight. Lower the whole near corridor, not just the first column.
-    if (dist <= 25) {
-      y = lowSurface - 0.3;
-    } else {
-      const t = Math.min(1, (dist - lip) / 120);
-      const ease = t * t * (3 - 2 * t);
-      // Fade the rolling noise out by the outer edge and meet the wider
-      // terrain at -0.06 m, so the ribbon no longer ends in a ridge or a hole.
-      const hillFade = 1 - smoothstep(Math.min(1, Math.max(0, (t - 0.55) / 0.45)));
-      y = surface * (1 - ease) - 0.06 * ease + noiseAt[v] * ease * hillFade;
-    }
-    positions[v * 3 + 1] = y;
-  }
-
-  // Both sides of a ribbon share one index pattern, but their lateral direction
-  // reverses, so one side's triangles face down and vanish when seen from the
-  // chase camera. Flip any face whose normal points below the horizon.
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i];
-    const b = indices[i + 1];
-    const c = indices[i + 2];
-    const ux = positions[b * 3] - positions[a * 3];
-    const uz = positions[b * 3 + 2] - positions[a * 3 + 2];
-    const vx = positions[c * 3] - positions[a * 3];
-    const vz = positions[c * 3 + 2] - positions[a * 3 + 2];
-    if (uz * vx - ux * vz < 0) {
-      indices[i + 1] = c;
-      indices[i + 2] = b;
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
   const maps = track.surface === 'gravel' ? GRAVEL : GRASS;
   const mat = new THREE.MeshStandardMaterial({
     map: maps.map,
@@ -944,10 +911,135 @@ function buildTerrain(track: TrackData): THREE.Mesh {
     // let a single back-facing triangle turn it into a hole.
     side: THREE.DoubleSide,
   });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.name = 'terrain';
-  return mesh;
+  // One section of the lap per chunk, so the terrain behind and ahead of the
+  // camera is culled instead of drawn as one full-lap ribbon.
+  const chunks = Math.max(1, Math.min(4, Math.floor(n / 48)));
+  for (let ch = 0; ch < chunks; ch++) {
+    const rowFrom = Math.floor((ch * n) / chunks);
+    const rowTo = ch === chunks - 1 ? n : Math.floor(((ch + 1) * n) / chunks);
+    const rows = rowTo - rowFrom + 1;
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const uvs: number[] = [];
+    const noiseAt: number[] = [];
+    const indices: number[] = [];
+    for (const side of [-1, 1]) {
+      const base = positions.length / 3;
+      for (let r = 0; r < rows; r++) {
+        const i = rowFrom + r;
+        const s = samples[i % n];
+        const along = lapDist[i];
+        for (let col = 0; col < columns.length; col++) {
+          const lateral = side * (s.width / 2 + 3.05 + columns[col]);
+          const t = col / (columns.length - 1);
+          const noise =
+            Math.sin(i * 0.13 + col * 1.7) * 0.7 * t +
+            Math.sin(i * 0.031 + col * 3.1) * 1.8 * t;
+          positions.push(
+            s.pos.x + s.right.x * lateral,
+            0,
+            s.pos.z + s.right.z * lateral,
+          );
+          noiseAt.push(noise);
+          // UVs in 10 m tiles along the lap and across it: the old i/n * 18
+          // stretched one grass tile along 300 m of track.
+          uvs.push(along / 10, lateral / 10);
+          // The map now carries the surface colour, so vertex colour is a soft
+          // light/dark tint instead of a second green or tan multiplying it.
+          const shade = 0.86 + Math.sin(i * 0.19 + col) * 0.07 + t * 0.04;
+          if (track.surface === 'gravel') color.setRGB(0.95 * shade, 0.9 * shade, 0.82 * shade);
+          else color.setRGB(0.82 * shade, 0.94 * shade, 0.78 * shade);
+          colors.push(color.r, color.g, color.b);
+          if (r < rows - 1 && col < columns.length - 1) {
+            const k = base + r * columns.length + col;
+            indices.push(k, k + 1, k + columns.length, k + columns.length, k + 1, k + columns.length + 1);
+          }
+        }
+      }
+    }
+
+    // A terrain ribbon built from its own sample's elevation runs straight over
+    // any lower part of the lap it reaches: COTA's 40 m climb into Turn 1 is a
+    // shelf whose outer edge hangs above the start straight. Build every vertex
+    // from the nearest track section instead, so a hillside follows the road it
+    // is actually beside. Inside a road's footprint the terrain is dropped just
+    // below the asphalt, which also stops it poking through a banked or elevated
+    // corner.
+    for (let v = 0; v < positions.length / 3; v += 1) {
+      const x = positions[v * 3];
+      const z = positions[v * 3 + 2];
+      let nearest = samples[0];
+      let nearestDistSq = Infinity;
+      for (let i = 0; i < n; i += 1) {
+        const s = samples[i];
+        const dx = s.pos.x - x;
+        const dz = s.pos.z - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < nearestDistSq) {
+          nearestDistSq = d2;
+          nearest = s;
+        }
+      }
+      const dist = Math.sqrt(nearestDistSq);
+      const lateral = lateralOffset(nearest, x, z);
+      const surface = surfaceHeight(nearest, lateral);
+      const lip = nearest.width / 2 + 3.05;
+      // The nearest sample is not always the right one at a tight loop: beside
+      // COTA's start/finish the nearest section is the higher final corner, and
+      // the terrain sat over the start straight. Drop the inner edge below the
+      // lowest road within 35 m so it can never cover asphalt.
+      let lowSurface = surface;
+      for (let i = 0; i < n; i += 1) {
+        const s = samples[i];
+        const dx = s.pos.x - x;
+        const dz = s.pos.z - z;
+        if (dx * dx + dz * dz < 30 * 30) lowSurface = Math.min(lowSurface, s.pos.y);
+      }
+      let y: number;
+      // A 120 m-wide ribbon on the inside of a tight loop can fold back over the
+      // next straight. Lower the whole near corridor, not just the first column.
+      if (dist <= 25) {
+        y = lowSurface - 0.3;
+      } else {
+        const t = Math.min(1, (dist - lip) / 120);
+        const ease = t * t * (3 - 2 * t);
+        // Fade the rolling noise out by the outer edge and meet the wider
+        // terrain at -0.06 m, so the ribbon no longer ends in a ridge or a hole.
+        const hillFade = 1 - smoothstep(Math.min(1, Math.max(0, (t - 0.55) / 0.45)));
+        y = surface * (1 - ease) - 0.06 * ease + noiseAt[v] * ease * hillFade;
+      }
+      positions[v * 3 + 1] = y;
+    }
+
+    // Both sides of a ribbon share one index pattern, but their lateral direction
+    // reverses, so one side's triangles face down and vanish when seen from the
+    // chase camera. Flip any face whose normal points below the horizon.
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i];
+      const b = indices[i + 1];
+      const c = indices[i + 2];
+      const ux = positions[b * 3] - positions[a * 3];
+      const uz = positions[b * 3 + 2] - positions[a * 3 + 2];
+      const vx = positions[c * 3] - positions[a * 3];
+      const vz = positions[c * 3 + 2] - positions[a * 3 + 2];
+      if (uz * vx - ux * vz < 0) {
+        indices[i + 1] = c;
+        indices[i + 2] = b;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
 }
 
 function buildTireWalls(track: TrackData): THREE.Group {
@@ -956,8 +1048,10 @@ function buildTireWalls(track: TrackData): THREE.Group {
   const n = samples.length;
   const geo = new THREE.CylinderGeometry(0.38, 0.43, 0.3, 10);
   const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.94, metalness: 0.02 });
-  const matrices: THREE.Matrix4[] = [];
-  const colors: THREE.Color[] = [];
+  // One instanced chunk per lap sector, so tyre walls on the far side cull.
+  const sectors = 4;
+  const matrixBuckets: THREE.Matrix4[][] = Array.from({ length: sectors }, () => []);
+  const colorBuckets: THREE.Color[][] = Array.from({ length: sectors }, () => []);
   const dummy = new THREE.Object3D();
   const black = new THREE.Color('#181a1d');
   const red = new THREE.Color('#b31119');
@@ -975,14 +1069,15 @@ function buildTireWalls(track: TrackData): THREE.Group {
       const x = s.pos.x + s.right.x * offset;
       const z = s.pos.z + s.right.z * offset;
       const y = s.pos.y + offset * s.right.y;
+      const sector = Math.min(sectors - 1, Math.floor((i / n) * sectors));
       for (let stack = 0; stack < 3; stack++) {
         dummy.position.set(x, y + 0.16 + stack * 0.29, z);
         dummy.rotation.set(0, (i / 6) * 0.37, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        matrices.push(dummy.matrix.clone());
+        matrixBuckets[sector].push(dummy.matrix.clone());
         const band = Math.floor(i / 6) % 9;
-        colors.push(stack === 2 && band < 2 ? (band === 0 ? red : white) : black);
+        colorBuckets[sector].push(stack === 2 && band < 2 ? (band === 0 ? red : white) : black);
       }
     }
   }
@@ -990,17 +1085,21 @@ function buildTireWalls(track: TrackData): THREE.Group {
   // there is nothing to instance. Without this guard `instanceColor` is null and
   // setting needsUpdate threw, which stopped every Monaco/Singapore race from
   // starting at all.
-  if (matrices.length === 0) return group;
-  const instanced = new THREE.InstancedMesh(geo, mat, matrices.length);
-  for (let i = 0; i < matrices.length; i++) {
-    instanced.setMatrixAt(i, matrices[i]);
-    instanced.setColorAt(i, colors[i]);
+  for (let s = 0; s < sectors; s++) {
+    const matrices = matrixBuckets[s];
+    if (matrices.length === 0) continue;
+    const instanced = new THREE.InstancedMesh(geo, mat, matrices.length);
+    for (let i = 0; i < matrices.length; i++) {
+      instanced.setMatrixAt(i, matrices[i]);
+      instanced.setColorAt(i, colorBuckets[s][i]);
+    }
+    instanced.instanceMatrix.needsUpdate = true;
+    if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
+    instanced.computeBoundingSphere();
+    instanced.castShadow = false;
+    instanced.receiveShadow = true;
+    group.add(instanced);
   }
-  instanced.instanceMatrix.needsUpdate = true;
-  if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
-  instanced.castShadow = false;
-  instanced.receiveShadow = true;
-  group.add(instanced);
   return group;
 }
 
@@ -1141,7 +1240,7 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
     // is parked on the grass; the road is a flat surface, so draw both faces.
     side: THREE.DoubleSide,
   });
-  group.add(buildRibbon(track, (s) => [-s.width / 2, s.width / 2], 0.01, asphalt, 7));
+  group.add(buildRibbonChunks(track, (s) => [-s.width / 2, s.width / 2], 0.01, asphalt, 7));
 
   // Run-off aprons. The physics barrier sits on the outside edge of this
   // surface, so there is no invisible wall short of the wall. Street circuits
@@ -1219,7 +1318,7 @@ export function buildTrackGroup(track: TrackData, wet = false): THREE.Group {
     const white = new THREE.MeshStandardMaterial({ color: '#efefef', roughness: 0.6, side: THREE.DoubleSide });
     for (const side of [-1, 1]) {
       group.add(
-        buildRibbon(
+        buildRibbonChunks(
           track,
           (s) => {
             const edge = s.width / 2;

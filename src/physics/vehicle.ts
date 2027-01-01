@@ -1283,12 +1283,13 @@ export class RaceCar {
 
     // ------- longitudinal resistance and gravity along the slope ----------
     const speedNow = Math.hypot(worldX, worldZ);
+    // Grass and run-off drag scale with the car and with speed: a car that
+    // leaves the road at racing speed sheds speed hard, while a slow car can
+    // still pull back out (the old fixed 2.4 kN was too much for a kart).
+    const offTrackDrag = this.offTrack ? mass * (2.2 + Math.min(5, speedNow * 0.09)) : 0;
     const roadDrag =
       0.013 * mass * GRAVITY +
-      // Grass drag has to scale with the car, not sit at a fixed 2.4 kN: that
-      // number is about right for a 1.5 t stock car, but a 175 kg kart only
-      // makes ~600 N in reverse and could never climb out of the gravel again.
-      (this.offTrack ? Math.min(2400, mass * 2) : 0) +
+      offTrackDrag +
       (gravel && !this.offTrack ? mass * 1.15 : 0) +
       // A sliding tyre scrubs speed. Without this a v3 car could hold 200 km/h
       // with the body 26 deg sideways, which read as driving on rails.
