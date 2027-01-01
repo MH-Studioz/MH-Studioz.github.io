@@ -34,6 +34,10 @@ export interface ChampionshipSeason {
   aiDifficulty: ChampionshipAiDifficulty;
   carClass: CarClass | null;
   rounds: ChampionshipRound[];
+  /** Laps every round of this season runs. */
+  laps: number;
+  /** Points for 1st, 2nd, 3rd ... as chosen when the season is saved. */
+  points: number[];
   /** Index of the next round to race; equals rounds.length when the season is over. */
   nextRound: number;
   drivers: ChampionshipDriver[];
@@ -68,6 +72,20 @@ interface SeasonStore {
 /** Standard points for the top ten finishers. */
 export const CHAMPIONSHIP_POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
+/** Ready-made points tables for the season builder. */
+export const CHAMPIONSHIP_POINT_PRESETS: Array<{ id: string; label: string; points: number[] }> = [
+  { id: 'standard', label: 'Standard', points: CHAMPIONSHIP_POINTS },
+  { id: 'classic', label: 'Classic', points: [10, 6, 4, 3, 2, 1] },
+  { id: 'podium', label: 'Podium', points: [5, 3, 1] },
+];
+
+/** Laps a custom championship round can run: same range as the race setup slider. */
+export const MIN_CHAMPIONSHIP_LAPS = 1;
+export const MAX_CHAMPIONSHIP_LAPS = 50;
+export const DEFAULT_CHAMPIONSHIP_LAPS = 10;
+/** Most finishers a custom points table can pay. */
+export const MAX_POINTS_PLACES = 21;
+
 /** Eight-round calendar, run in this order. */
 export const CHAMPIONSHIP_CALENDAR: ChampionshipRound[] = [
   { trackId: 'it-1922', trackName: 'Autodromo Nazionale Monza' },
@@ -88,6 +106,42 @@ function count(value: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/** Clean a points table: whole numbers from 0 to 999, at most 21 places, one score must be positive. */
+export function cleanPoints(value: unknown): number[] | null {
+  if (!Array.isArray(value)) return null;
+  const points: number[] = [];
+  for (const entry of value) {
+    if (points.length >= MAX_POINTS_PLACES) break;
+    const n = Number(entry);
+    if (!Number.isFinite(n) || n < 0) return null;
+    points.push(Math.min(999, Math.round(n)));
+  }
+  if (points.length === 0 || !points.some((n) => n > 0)) return null;
+  return points;
+}
+
+function cleanLaps(value: unknown): number {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return DEFAULT_CHAMPIONSHIP_LAPS;
+  return Math.max(MIN_CHAMPIONSHIP_LAPS, Math.min(MAX_CHAMPIONSHIP_LAPS, n));
+}
+
+/** Clean a season's round list; returns an empty list when nothing usable is left. */
+function cleanRounds(value: unknown): ChampionshipRound[] {
+  if (!Array.isArray(value)) return [];
+  const rounds: ChampionshipRound[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue;
+    const r = entry as Partial<ChampionshipRound>;
+    if (typeof r.trackId !== 'string' || !r.trackId) continue;
+    const trackId = r.trackId.slice(0, 40);
+    if (rounds.some((round) => round.trackId === trackId)) continue;
+    rounds.push({ trackId, trackName: String(r.trackName ?? r.trackId).slice(0, 80) });
+    if (rounds.length >= 50) break;
+  }
+  return rounds;
+}
+
 function sanitizeDriver(value: unknown): ChampionshipDriver | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Partial<ChampionshipDriver>;
@@ -106,15 +160,10 @@ function sanitizeDriver(value: unknown): ChampionshipDriver | null {
 function sanitizeSeason(value: unknown): ChampionshipSeason | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Partial<ChampionshipSeason>;
-  if (!Array.isArray(raw.rounds) || raw.rounds.length === 0) return null;
-  const rounds: ChampionshipRound[] = [];
-  for (const entry of raw.rounds) {
-    if (!entry || typeof entry !== 'object') continue;
-    const r = entry as Partial<ChampionshipRound>;
-    if (typeof r.trackId !== 'string' || !r.trackId) continue;
-    rounds.push({ trackId: r.trackId.slice(0, 40), trackName: String(r.trackName ?? r.trackId).slice(0, 80) });
-  }
+  const rounds = cleanRounds(raw.rounds);
   if (rounds.length === 0) return null;
+  const laps = cleanLaps(raw.laps);
+  const points = cleanPoints(raw.points) ?? [...CHAMPIONSHIP_POINTS];
   if (!Array.isArray(raw.drivers)) return null;
   const drivers: ChampionshipDriver[] = [];
   for (const entry of raw.drivers) {
@@ -143,6 +192,8 @@ function sanitizeSeason(value: unknown): ChampionshipSeason | null {
       : 'pro',
     carClass: typeof raw.carClass === 'string' ? (raw.carClass as CarClass) : null,
     rounds,
+    laps,
+    points,
     nextRound,
     drivers,
     lastRound,
@@ -191,6 +242,9 @@ export function createChampionshipSeason(input: {
   aiCount: number;
   aiDifficulty: ChampionshipAiDifficulty;
   carClass?: CarClass | null;
+  rounds?: ChampionshipRound[];
+  laps?: number;
+  points?: number[];
 }): ChampionshipSeason {
   const owner = recordOwner();
   const aiCount = Math.max(0, Math.min(TEAM_PRESETS.length, Math.round(input.aiCount)));
@@ -217,13 +271,16 @@ export function createChampionshipSeason(input: {
     });
   }
   const now = Date.now();
+  const customRounds = cleanRounds(input.rounds);
   const season: ChampionshipSeason = {
     id: `season-${now}`,
     createdAt: now,
     aiCount,
     aiDifficulty: input.aiDifficulty,
     carClass: input.carClass ?? null,
-    rounds: CHAMPIONSHIP_CALENDAR.map((round) => ({ ...round })),
+    rounds: customRounds.length > 0 ? customRounds : CHAMPIONSHIP_CALENDAR.map((round) => ({ ...round })),
+    laps: cleanLaps(input.laps),
+    points: cleanPoints(input.points) ?? [...CHAMPIONSHIP_POINTS],
     nextRound: 0,
     drivers,
     lastRound: null,
@@ -269,11 +326,12 @@ export function recordChampionshipRound(input: ChampionshipRoundInput): Champion
   if (!season) return null;
   if (input.round !== season.nextRound || input.round >= season.rounds.length) return null;
   const byId = new Map(season.drivers.map((driver) => [driver.id, driver]));
+  const points = season.points;
   for (const finisher of input.classification) {
     const driver = byId.get(finisher.driverId);
     if (!driver) continue;
     const position = Math.max(1, Math.round(finisher.position));
-    driver.points += CHAMPIONSHIP_POINTS[position - 1] ?? 0;
+    driver.points += points[position - 1] ?? 0;
     if (position === 1) driver.wins += 1;
     if (position <= 3) driver.podiums += 1;
   }
@@ -282,7 +340,7 @@ export function recordChampionshipRound(input: ChampionshipRoundInput): Champion
   const player = season.drivers.find((driver) => driver.isPlayer);
   const playerResult = input.classification.find((entry) => entry.driverId === player?.id);
   const playerPosition = Math.max(1, Math.round(playerResult?.position ?? (season.drivers.length || 1)));
-  const playerPoints = CHAMPIONSHIP_POINTS[playerPosition - 1] ?? 0;
+  const playerPoints = points[playerPosition - 1] ?? 0;
   const winner = [...input.classification].sort((a, b) => a.position - b.position)[0];
   const winnerDriver = winner ? byId.get(winner.driverId) : undefined;
   season.nextRound = input.round + 1;

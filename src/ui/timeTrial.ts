@@ -86,7 +86,13 @@ export class TimeTrialUI {
     const carLabel = CAR_CLASSES[carClass].label.toUpperCase();
     const time = document.getElementById('tt-record-time');
     const note = document.getElementById('tt-record-note');
+    const sectors = document.getElementById('tt-record-sectors');
     if (time) time.textContent = record ? formatTime(record.time) : '—';
+    if (sectors) {
+      sectors.textContent = record?.sectors && record.sectors.length === 3
+        ? record.sectors.map((t, i) => `S${i + 1} ${t.toFixed(3)}`).join(' · ')
+        : '';
+    }
     if (!note) return;
     if (!record) {
       note.textContent = `${carLabel} · NO LAP YET`;

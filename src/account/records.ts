@@ -17,6 +17,8 @@ export interface BestLapRecord {
   /** Lap time of the saved time-trial ghost, if one is stored. */
   ghostTime?: number;
   ghostDate?: number;
+  /** Sector times (S1, S2, S3) of the best lap, when they were recorded. */
+  sectors?: number[];
 }
 
 export interface DriverRecords {
@@ -34,6 +36,8 @@ export interface LapRecordInput {
   carClass: CarClassId;
   time: number;
   mode: LapMode;
+  /** Sector times (S1, S2, S3) of the lap that just finished. */
+  sectors?: number[] | null;
   /** Ghost samples from the time-trial lap that just finished. */
   ghost?: GhostSample[] | null;
 }
@@ -95,6 +99,14 @@ function count(value: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/** Three positive sector times, or null when the input is missing or bad. */
+function validSectors(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  const sectors = value.map((v) => Number(v));
+  if (sectors.some((n) => !Number.isFinite(n) || n <= 0)) return null;
+  return sectors;
+}
+
 function sanitizeRecords(value: unknown): DriverRecords {
   const records = emptyRecords();
   if (!value || typeof value !== 'object') return records;
@@ -122,6 +134,8 @@ function sanitizeRecords(value: unknown): DriverRecords {
         record.ghostTime = ghostTime;
         record.ghostDate = positive(e.ghostDate, date);
       }
+      const sectors = validSectors(e.sectors);
+      if (sectors) record.sectors = sectors;
       records.bestLaps[key] = record;
     }
   }
@@ -363,6 +377,8 @@ export function recordLap(input: LapRecordInput): LapRecordResult {
       record.ghostTime = existing.ghostTime;
       record.ghostDate = existing.ghostDate ?? existing.date;
     }
+    const sectors = validSectors(input.sectors);
+    if (sectors) record.sectors = sectors;
     best = true;
   } else {
     record = { ...existing };

@@ -14,7 +14,7 @@ import type { PartyCarFrame, PartyRaceMember } from '../net/party';
 import { RaceRenderer } from '../render/raceRenderer';
 import type { TrackData } from '../tracks/types';
 import { progressDelta, uDistance } from '../tracks/trackMath';
-import { formatTime, HUD, type SessionSnapshot, type TimingEntry } from '../ui/hud';
+import { formatTime, HUD, type SectorDelta, type SectorMark, type SessionSnapshot, type TimingEntry } from '../ui/hud';
 import { Minimap } from '../ui/minimap';
 
 const FIXED_STEP = 1 / 120;
@@ -82,7 +82,17 @@ interface Racer {
   gridSlot: number;
   /** Championship driver id: 'player' or `ai:<TAG>`. */
   driverId: string;
+  /** Sector split tracking: current sector, sector start clock, lap and last sector times. */
+  sector: number;
+  sectorStart: number;
+  lapSectors: number[];
+  lastSectors: number[];
+  sectorMarks: SectorMark[];
+  bestSectors: number[];
+  sectorDeltas: Array<number | null>;
 }
+
+const NO_SECTORS: SectorMark[] = ['none', 'none', 'none'];
 
 /** Another party member: no local physics, just the state relayed over the network. */
 interface RemoteRacer {
@@ -178,6 +188,12 @@ export class RaceSession {
   private jumpFlagged = false;
   private flagKey = '';
   private championshipOutcome: ChampionshipRoundOutcome | null = null;
+  /** Fastest sector time seen so far this session, per sector (seeded by the time-trial record). */
+  private sectorBest: number[] = [Infinity, Infinity, Infinity];
+  /** Sector times of the player's best lap this session: the target for split deltas. */
+  private playerBestSectors: number[] | null = null;
+  /** Sector times of the saved time-trial record: the target for split deltas. */
+  private ttTargetSectors: number[] | null = null;
 
   constructor(opts: RaceSessionOptions) {
     this.opts = opts;
@@ -312,6 +328,13 @@ export class RaceSession {
       wasServicing: false,
       gridSlot: 4,
       driverId: 'player',
+      sector: playerCar.sample.sector,
+      sectorStart: 0,
+      lapSectors: [],
+      lastSectors: [],
+      sectorMarks: ['none', 'none', 'none'],
+      bestSectors: [0, 0, 0],
+      sectorDeltas: [null, null, null],
     });
 
     if (opts.mode !== 'timetrial') {
@@ -354,6 +377,13 @@ export class RaceSession {
           wasServicing: false,
           gridSlot: i + 1,
           driverId: `ai:${team.tag}`,
+          sector: car.sample.sector,
+          sectorStart: 0,
+          lapSectors: [],
+          lastSectors: [],
+          sectorMarks: ['none', 'none', 'none'],
+          bestSectors: [0, 0, 0],
+          sectorDeltas: [null, null, null],
         });
         const base = opts.track.length / 55;
         const time = base * (1.06 - ((pace - 50) / 60) * 0.14) + (Math.random() - 0.5) * 1.2;
@@ -471,6 +501,9 @@ export class RaceSession {
     this.playerBlueFlag = null;
     this.setFlag('none', '');
     this.championshipOutcome = null;
+    this.sectorBest = [Infinity, Infinity, Infinity];
+    this.playerBestSectors = null;
+    this.ttTargetSectors = null;
     if (mode === 'weekend') {
       // Both sessions are set from race setup. The lap cap is one flying lap
       // per qualifying minute, so a longer session is not cut short at three
@@ -492,6 +525,10 @@ export class RaceSession {
       this.clock = 0;
       const record = getBestLap(this.opts.track.id, this.opts.playerConfig.carClass);
       this.ttBestLap = record?.time ?? 0;
+      if (record?.sectors && record.sectors.length === 3) {
+        this.ttTargetSectors = [...record.sectors];
+        this.sectorBest = [...record.sectors];
+      }
       this.renderer.createGhost(this.opts.playerConfig);
       // Replay the stored ghost straight away, so the target lap is on track
       // from the first lap instead of only after a session lap has been set.
@@ -604,6 +641,18 @@ export class RaceSession {
     p.prevPitCount = 0;
     p.wasServicing = false;
     p.prevU = p.car.u;
+    this.resetRacerSectors(p);
+  }
+
+  /** Clear one racer's sector split tracking for a fresh run. */
+  private resetRacerSectors(racer: Racer): void {
+    racer.sector = racer.car.sample.sector;
+    racer.sectorStart = 0;
+    racer.lapSectors = [];
+    racer.lastSectors = [];
+    racer.sectorMarks = ['none', 'none', 'none'];
+    racer.bestSectors = [0, 0, 0];
+    racer.sectorDeltas = [null, null, null];
   }
 
   private lineUpGrid(order: Racer[], firstSlot = 0): void {
@@ -630,6 +679,7 @@ export class RaceSession {
       racer.compounds = [racer.config.livery.compound];
       racer.prevPitCount = 0;
       racer.wasServicing = false;
+      this.resetRacerSectors(racer);
     });
     this.racers.forEach((_, i) => this.renderer.setCarVisible(i, true));
     this.hud.hideStartLights();
@@ -1161,6 +1211,27 @@ export class RaceSession {
     }
   }
 
+  /** Record one finished sector time, its colour and (for the player) its delta to the target. */
+  private completeSector(racer: Racer, index: number, time: number): void {
+    racer.lapSectors[index] = time;
+    const prevOverall = this.sectorBest[index] ?? Infinity;
+    const prevPersonal = racer.bestSectors[index] ?? 0;
+    let mark: SectorMark = 'yellow';
+    if (time < prevOverall) {
+      mark = 'purple';
+      this.sectorBest[index] = time;
+    } else if (!prevPersonal || time < prevPersonal) {
+      mark = 'green';
+    }
+    racer.bestSectors[index] = !prevPersonal || time < prevPersonal ? time : prevPersonal;
+    racer.sectorMarks[index] = mark;
+    if (racer.isPlayer) {
+      const target = this.opts.mode === 'timetrial' ? (this.ttTargetSectors ?? this.playerBestSectors) : this.playerBestSectors;
+      const reference = target?.[index];
+      racer.sectorDeltas[index] = reference && reference > 0 ? time - reference : null;
+    }
+  }
+
   private updateLapProgress(racer: Racer): void {
     const car = racer.car;
     const prev = racer.prevU;
@@ -1173,9 +1244,20 @@ export class RaceSession {
       if (!racer.hasCrossedStart) {
         racer.hasCrossedStart = true;
         racer.lapStart = this.clock;
+        racer.sector = 1;
+        racer.sectorStart = this.clock;
+        racer.lapSectors = [];
       } else {
         const lapTime = this.clock - racer.lapStart;
         if (lapTime > 8) {
+          // Close sector 3 at the line before the next lap starts.
+          const thirdTime = this.clock - racer.sectorStart;
+          if (racer.lapSectors.length >= 2 && thirdTime > 0) {
+            this.completeSector(racer, 2, thirdTime);
+            racer.lastSectors = racer.lapSectors.slice(0, 3);
+          } else {
+            racer.lastSectors = [];
+          }
           racer.lastLap = lapTime;
           const sessionBest = !racer.bestLap || lapTime < racer.bestLap;
           if (sessionBest) racer.bestLap = lapTime;
@@ -1195,10 +1277,33 @@ export class RaceSession {
               this.lastDelta = lapTime - racer.bestLap;
             }
           }
+          if (racer.isPlayer && sessionBest && this.opts.mode !== 'timetrial' && racer.lastSectors.length === 3) {
+            this.playerBestSectors = racer.lastSectors.slice();
+          }
         }
         racer.laps++;
         racer.lapStart = this.clock;
+        racer.sector = 1;
+        racer.sectorStart = this.clock;
+        racer.lapSectors = [];
         this.onLapCompleted(racer, lapTime);
+      }
+    } else if (racer.hasCrossedStart) {
+      const sec = car.sample.sector;
+      if (sec > racer.sector && sec <= 3 && racer.sector >= 1) {
+        if (sec === racer.sector + 1) {
+          const sectorTime = this.clock - racer.sectorStart;
+          if (sectorTime > 0.2) {
+            this.completeSector(racer, racer.sector - 1, sectorTime);
+            racer.sectorStart = this.clock;
+          }
+        }
+        racer.sector = sec;
+      } else if (sec < racer.sector) {
+        // Reversed over a sector line: that sector must be driven again.
+        racer.sector = sec;
+        racer.sectorStart = this.clock;
+        if (racer.lapSectors.length > sec - 1) racer.lapSectors.length = sec - 1;
       }
     }
     racer.prevU = u;
@@ -1206,6 +1311,7 @@ export class RaceSession {
 
   private onLapCompleted(racer: Racer, lapTime: number): void {
     if (racer.isPlayer) {
+      const sectors = racer.lastSectors.length === 3 && racer.lastSectors.every((n) => n > 0) ? racer.lastSectors.slice() : null;
       if (this.opts.mode === 'timetrial') {
         // Keep the fastest lap as the ghost, save the best lap for this track
         // and car, and send the target ghost back to the line for the next lap.
@@ -1217,8 +1323,10 @@ export class RaceSession {
             carClass: this.opts.playerConfig.carClass,
             time: lapTime,
             mode: 'timetrial',
+            sectors,
             ghost: improved ? this.renderer.exportGhostLap() : null,
           });
+          if (saved.best && sectors) this.ttTargetSectors = sectors.slice();
           addLapsDriven(1);
           this.hud.showMessage(
             saved.best ? `NEW BEST LAP · ${formatTime(lapTime)}` : `LAP ${racer.laps} · ${formatTime(lapTime)}`,
@@ -1238,6 +1346,7 @@ export class RaceSession {
           carClass: this.opts.playerConfig.carClass,
           time: lapTime,
           mode: this.opts.mode === 'weekend' ? 'weekend' : this.opts.mode === 'party' ? 'party' : 'race',
+          sectors,
         });
         addLapsDriven(1);
         this.hud.showMessage(
@@ -1674,6 +1783,7 @@ export class RaceSession {
             : formatTime(lapTime),
       delta: this.deltaString(),
       deltaSlow: !this.deltaIsBest && this.lastDelta > 0,
+      sectors: this.sectorDeltaList(player),
       weather:
         this.opts.weather === 'wet'
           ? `RAIN · WATER ${Math.round(this.trackBaseWetness * 100)}% · DRY LINE ${Math.round(this.dryLineAmount * 100)}%`
@@ -1699,6 +1809,7 @@ export class RaceSession {
           compoundColor: p.car.getCompoundColor(),
           isPlayer: true,
           life: p.car.tyreLife,
+          sectors: p.sectorMarks,
         },
       ];
     }
@@ -1720,7 +1831,17 @@ export class RaceSession {
         compoundColor: this.entryColor(racer),
         isPlayer: racer.isPlayer,
         life: this.entryLife(racer),
+        sectors: 'car' in racer ? racer.sectorMarks : NO_SECTORS,
       };
+    });
+  }
+
+  /** The player's three sector split deltas, for the HUD strip. */
+  private sectorDeltaList(player: Racer): SectorDelta[] {
+    return [0, 1, 2].map((i) => {
+      const raw = player.sectorDeltas[i];
+      const delta = typeof raw === 'number' && Number.isFinite(raw) ? `${raw > 0 ? '+' : ''}${raw.toFixed(3)}` : '—';
+      return { label: `S${i + 1}`, delta, mark: player.sectorMarks[i] ?? 'none' };
     });
   }
 

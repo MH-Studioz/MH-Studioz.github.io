@@ -2,6 +2,15 @@ import { COMPOUNDS, type CompoundId } from '../physics/tyres';
 import type { TrackData } from '../tracks/types';
 import type { VehicleTelemetry } from '../physics/vehicle';
 
+/** Sector colour: purple fastest overall, green personal best, yellow slower, none not set. */
+export type SectorMark = 'purple' | 'green' | 'yellow' | 'none';
+
+export interface SectorDelta {
+  label: string;
+  delta: string;
+  mark: SectorMark;
+}
+
 export interface TimingEntry {
   position: number;
   name: string;
@@ -10,6 +19,8 @@ export interface TimingEntry {
   compoundColor: string;
   isPlayer: boolean;
   life: number;
+  /** Mini-sector colours for the latest completed sectors. */
+  sectors?: SectorMark[];
 }
 
 export interface SessionSnapshot {
@@ -26,6 +37,8 @@ export interface SessionSnapshot {
   notes: string;
   penalty: string;
   status: string;
+  /** S1, S2, S3 split deltas against the target lap. */
+  sectors?: SectorDelta[];
 }
 
 export function formatTime(seconds: number): string {
@@ -69,6 +82,7 @@ export class HUD {
   private hudLap = byId('hud-lap');
   private hudTime = byId('hud-time');
   private hudDelta = byId('hud-delta');
+  private hudSectors = byId('hud-sectors');
   private hudPos = byId('hud-pos');
   private hudField = byId('hud-field');
   private hudMode = byId('hud-mode');
@@ -300,17 +314,23 @@ export class HUD {
     this.hudTime.textContent = session.time;
     this.hudDelta.textContent = session.delta;
     this.hudDelta.classList.toggle('slow', session.deltaSlow);
+    this.hudSectors.innerHTML = (session.sectors ?? [])
+      .map((s) => `<span class="hs hs-${s.mark}"><em>${s.label}</em>${s.delta}</span>`)
+      .join('');
     this.hudPos.textContent = String(session.position);
     this.hudField.textContent = `/ ${session.fieldSize}`;
     this.hudMode.textContent = session.modeLabel;
     this.hudTrack.textContent = session.trackName;
     this.hudWeather.textContent = session.weather;
 
-    let html = `<div class="tower-head"><span>POS</span><span>DRIVER</span><span>GAP</span><span>TYRE</span></div>`;
+    const marks = (list: SectorMark[] | undefined): string =>
+      [0, 1, 2].map((i) => `<i class="ts ts-${list?.[i] ?? 'none'}"></i>`).join('');
+    let html = `<div class="tower-head"><span>POS</span><span>DRIVER</span><span>SECT</span><span>GAP</span><span>TYRE</span></div>`;
     for (const entry of timings) {
       html += `<div class="tower-row${entry.isPlayer ? ' player' : ''}">
         <span class="tower-pos">${entry.position}</span>
         <span class="tower-name">${entry.tag} · ${entry.name}</span>
+        <span class="tower-sectors" title="Latest sector colours: purple fastest, green personal best">${marks(entry.sectors)}</span>
         <span class="tower-gap">${entry.gap}</span>
         <i class="tower-tyre" style="color:${entry.compoundColor}" title="${Math.round(entry.life * 100)}% life"></i>
       </div>`;

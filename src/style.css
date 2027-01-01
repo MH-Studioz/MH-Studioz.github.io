@@ -1656,6 +1656,36 @@ input[type="range"]::-moz-range-thumb {
   color: var(--yellow);
 }
 
+.hud-sectors {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hs {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  color: var(--dim);
+}
+
+.hs em {
+  font-style: normal;
+  font-size: 7px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.hs-purple { color: #c56bff; }
+.hs-green { color: var(--green); }
+.hs-yellow { color: var(--yellow); }
+.hs-none { color: var(--dim); }
+
 .hud-pos {
   display: flex;
   align-items: baseline;
@@ -1716,8 +1746,10 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .tower-head {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 18px 40px 12px;
+  gap: 5px;
+  align-items: center;
   padding: 6px 9px;
   font-size: 7px;
   letter-spacing: 0.16em;
@@ -1727,7 +1759,7 @@ input[type="range"]::-moz-range-thumb {
 
 .tower-row {
   display: grid;
-  grid-template-columns: 20px 1fr 46px 14px;
+  grid-template-columns: 20px minmax(0, 1fr) 18px 40px 12px;
   gap: 5px;
   align-items: center;
   padding: 4px 8px;
@@ -1736,6 +1768,23 @@ input[type="range"]::-moz-range-thumb {
   border-bottom: 1px solid rgba(255, 255, 255, 0.035);
   min-height: 24px;
 }
+
+.tower-sectors {
+  display: flex;
+  gap: 2px;
+  justify-self: center;
+}
+
+.ts {
+  display: block;
+  width: 4px;
+  height: 10px;
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.ts-green { background: var(--green); }
+.ts-purple { background: #c56bff; box-shadow: 0 0 4px rgba(197, 107, 255, 0.75); }
+.ts-yellow { background: var(--yellow); }
 
 .tower-row:last-child {
   border-bottom: 0;
@@ -3004,7 +3053,7 @@ input[type="range"]::-moz-range-thumb {
   }
   .hud-session strong { font-size: 14px; }
   .hud-time { font-size: 14px; padding-left: 10px; }
-  .timing-tower { width: 200px; }
+  .timing-tower { width: 232px; }
   .minimap-panel { width: 220px; }
   .minimap { height: 128px; }
   .telemetry {
@@ -3030,6 +3079,7 @@ input[type="range"]::-moz-range-thumb {
   .hud-lap { white-space: nowrap; }
   .hud-time { font-size: 13px; padding-left: 7px; }
   .hud-delta { display: none; }
+  .hud-sectors { display: none; }
   .hud-pos { padding: 2px 7px; }
   .hud-pos span { display: none; }
   .hud-pos strong { font-size: 18px; }
@@ -3046,7 +3096,7 @@ input[type="range"]::-moz-range-thumb {
   }
   .tower-head { font-size: 6px; padding: 5px 6px; }
   .tower-row {
-    grid-template-columns: 16px minmax(0, 1fr) 40px 10px;
+    grid-template-columns: 15px minmax(0, 1fr) 15px 34px 9px;
     gap: 4px;
     padding: 3px 6px;
     font-size: 8px;

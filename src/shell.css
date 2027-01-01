@@ -2522,3 +2522,156 @@
   display: flex;
   gap: 8px;
 }
+
+/* Custom championship builder: rounds checklist, laps and points. */
+.champ-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.champ-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.champ-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.champ-label span {
+  font-family: var(--font);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--text);
+}
+
+.champ-label small {
+  font-family: var(--font);
+  font-size: 8px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.champ-quick,
+.champ-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.champ-quick button,
+.champ-preset {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.champ-quick button:hover,
+.champ-preset:hover {
+  border-color: var(--yellow);
+  color: var(--text);
+}
+
+.champ-rounds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 4px;
+  max-height: 190px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.champ-round-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  font-family: var(--font);
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.champ-round-option:hover {
+  border-color: var(--line);
+}
+
+.champ-round-option.on {
+  color: var(--text);
+  border-color: rgba(255, 212, 0, 0.35);
+  background: rgba(255, 212, 0, 0.06);
+}
+
+.champ-round-option input {
+  accent-color: var(--yellow);
+  margin: 0;
+  flex: none;
+}
+
+.champ-round-option span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+
+.champ-round-option small {
+  color: var(--dim);
+  font-size: 7px;
+  flex: none;
+}
+
+.champ-grid {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.champ-input {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.champ-input:focus {
+  outline: none;
+  border-color: var(--yellow);
+}
+
+.champ-error {
+  min-height: 12px;
+  font-family: var(--font);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  color: #ff8a7a;
+}
+
+@media (max-width: 700px) {
+  .champ-grid {
+    grid-template-columns: 1fr;
+  }
+}

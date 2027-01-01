@@ -25,10 +25,17 @@ import type { TrackFeature } from '../tracks/types';
 import { currentAccount } from '../account/account';
 import {
   CHAMPIONSHIP_CALENDAR,
+  CHAMPIONSHIP_POINT_PRESETS,
+  CHAMPIONSHIP_POINTS,
+  DEFAULT_CHAMPIONSHIP_LAPS,
+  MAX_CHAMPIONSHIP_LAPS,
+  MIN_CHAMPIONSHIP_LAPS,
   championshipStandings,
+  cleanPoints,
   createChampionshipSeason,
   loadChampionshipSeason,
   resetChampionshipSeason,
+  type ChampionshipRound,
   type ChampionshipSeason,
 } from '../account/championship';
 import type { TrackLibrary } from './trackLibrary';
@@ -86,6 +93,19 @@ function element<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing race setup element #${id}`);
   return el as T;
+}
+
+/** Points from the builder's text box: numbers only, separated by commas or spaces. */
+function parsePointsInput(text: string): number[] | null {
+  const parts = text.split(/[^0-9]+/).filter(Boolean);
+  if (parts.length === 0) return null;
+  return cleanPoints(parts.map((part) => Number(part)));
+}
+
+/** "1st 25 · 2nd 18 · 3rd 15" for the points preview. */
+function pointsSummary(points: number[]): string {
+  const suffix = (n: number): string => (n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th');
+  return points.map((p, i) => `${i + 1}${suffix(i + 1)} ${p}`).join(' · ');
 }
 
 function segment<T extends string | number>(
@@ -157,6 +177,13 @@ export class RaceSetupUI {
   private mode: RaceFormat = 'quick';
   private championshipPanel: HTMLElement | null = null;
   private weekendGrid: HTMLElement | null = null;
+  /** Custom championship builder state: rounds, laps and points before the season is saved. */
+  private champDraftReady = false;
+  private editingChampSeason = false;
+  private draftRounds: string[] = [];
+  private draftLaps = DEFAULT_CHAMPIONSHIP_LAPS;
+  private draftPoints: number[] = [...CHAMPIONSHIP_POINTS];
+  private draftError = '';
   private config: CarConfig;
   private classCards: HTMLButtonElement[] = [];
   private typeCards: HTMLButtonElement[] = [];
@@ -195,6 +222,16 @@ export class RaceSetupUI {
     this.selectTab(this.currentTab);
   }
 
+  /** Switch to the championship format and show a fresh season builder. */
+  buildNewChampionship(): void {
+    this.mode = 'championship';
+    this.resetChampDraft();
+    this.refreshFormat();
+    this.syncChampLaps();
+    this.refreshSummary();
+    this.updateTabLabels();
+  }
+
   private bind(): void {
     element('race-back').addEventListener('click', () => this.callbacks.onBack());
     element('race-edit-car').addEventListener('click', () => this.callbacks.onEditCar());
@@ -205,7 +242,21 @@ export class RaceSetupUI {
     laps.value = String(this.laps);
     laps.addEventListener('input', () => {
       this.laps = Math.max(1, Math.min(MAX_LAPS, Number(laps.value)));
-      element('race-lap-value').textContent = `${this.laps} LAPS`;
+      if (this.mode === 'championship') {
+        const active = this.activeChampSeason();
+        if (active) {
+          this.laps = active.laps;
+          laps.value = String(active.laps);
+        } else {
+          if (!this.champDraftReady) this.resetChampDraft();
+          this.draftLaps = this.laps;
+          const input = this.championshipPanel?.querySelector<HTMLInputElement>('#champ-laps');
+          if (input) input.value = String(this.laps);
+        }
+        this.syncChampLaps();
+      } else {
+        element('race-lap-value').textContent = `${this.laps} LAPS`;
+      }
       this.refreshSummary();
       this.updateTabLabels();
     });
@@ -220,6 +271,14 @@ export class RaceSetupUI {
         settings.flags = false;
       }
       if (this.mode === 'championship' && !rally) {
+        if (!this.activeChampSeason()) {
+          if (!this.champDraftReady) this.resetChampDraft();
+          if (this.draftRounds.length === 0) {
+            this.draftError = 'Pick at least one round for the season.';
+            this.refreshChampionshipPanel();
+            return;
+          }
+        }
         const season = this.ensureSeason();
         const round = season.rounds[season.nextRound];
         // The season roster is fixed when it starts, so its grid size and
@@ -229,7 +288,7 @@ export class RaceSetupUI {
         this.callbacks.onStart({
           mode: 'championship',
           featureId: round?.trackId ?? this.library.selected.id,
-          laps: this.laps,
+          laps: season.laps,
           settings,
         });
         this.refreshChampionshipPanel();
@@ -477,7 +536,13 @@ export class RaceSetupUI {
     if (this.weekendGrid) this.weekendGrid.style.display = weekend ? '' : 'none';
     this.syncTypeCards();
     this.refreshChampionshipPanel();
-    if (this.mode === 'championship') this.syncChampionshipTrack();
+    if (this.mode === 'championship') {
+      this.syncChampLaps();
+      this.syncChampionshipTrack();
+    } else {
+      element('race-lap-value').textContent = this.isRally ? 'STAGE' : `${this.laps} LAPS`;
+      element<HTMLInputElement>('race-laps').value = String(this.laps);
+    }
     const startLabel = element('race-start').querySelector('span');
     if (startLabel) {
       startLabel.textContent = this.isRally
@@ -492,28 +557,99 @@ export class RaceSetupUI {
     this.refreshSummary();
   }
 
-  /** Season for a championship start: continues the saved season or opens a new one. */
+  /** Race circuits that can be picked for the championship (the gravel stages stay solo runs). */
+  private championshipCircuits(): TrackFeature[] {
+    return this.library.catalog.features.filter(
+      (feature) => (getTrackMeta(feature.id, feature.name).surface ?? 'asphalt') !== 'gravel',
+    );
+  }
+
+  /** The saved season that is still racing rounds, or null when none is active. */
+  private activeChampSeason(): ChampionshipSeason | null {
+    if (this.mode !== 'championship') return null;
+    const season = loadChampionshipSeason();
+    return season && season.nextRound < season.rounds.length ? season : null;
+  }
+
+  private resetChampDraft(): void {
+    const ids = new Set(this.championshipCircuits().map((feature) => feature.id));
+    const defaults = CHAMPIONSHIP_CALENDAR.map((round) => round.trackId).filter((id) => ids.has(id));
+    this.draftRounds = defaults.length > 0 ? defaults : [...ids].slice(0, 8);
+    this.draftLaps = DEFAULT_CHAMPIONSHIP_LAPS;
+    this.draftPoints = [...CHAMPIONSHIP_POINTS];
+    this.draftError = '';
+    this.editingChampSeason = false;
+    this.champDraftReady = true;
+  }
+
+  private loadChampDraftFromSeason(season: ChampionshipSeason): void {
+    const ids = new Set(this.championshipCircuits().map((feature) => feature.id));
+    const rounds = season.rounds.map((round) => round.trackId).filter((id) => ids.has(id));
+    this.draftRounds = rounds.length > 0 ? rounds : CHAMPIONSHIP_CALENDAR.map((round) => round.trackId).filter((id) => ids.has(id));
+    this.draftLaps = season.laps;
+    this.draftPoints = [...season.points];
+    this.draftError = '';
+    this.editingChampSeason = true;
+    this.champDraftReady = true;
+  }
+
+  /** Rounds chosen in the builder, in the order the circuit list shows them. */
+  private draftRoundList(): ChampionshipRound[] {
+    const chosen = new Set(this.draftRounds);
+    return this.championshipCircuits()
+      .filter((feature) => chosen.has(feature.id))
+      .map((feature) => ({ trackId: feature.id, trackName: feature.name }));
+  }
+
+  /** Show the saved season's lap count in the summary and slider without changing the season. */
+  private syncChampLaps(): void {
+    if (this.mode !== 'championship') return;
+    const active = this.activeChampSeason();
+    if (!active && !this.champDraftReady) this.resetChampDraft();
+    const n = active ? active.laps : this.draftLaps;
+    element('race-lap-value').textContent = `${n} LAPS`;
+    const slider = element<HTMLInputElement>('race-laps');
+    if (slider.value !== String(n)) slider.value = String(n);
+    const input = this.championshipPanel?.querySelector<HTMLInputElement>('#champ-laps');
+    if (input && input.value !== String(n)) input.value = String(n);
+  }
+
+  /** Season for a championship start: continues the saved season or saves the builder's season. */
   private ensureSeason(): ChampionshipSeason {
     let season = loadChampionshipSeason();
     if (!season || season.nextRound >= season.rounds.length) {
+      if (!this.champDraftReady) this.resetChampDraft();
       season = createChampionshipSeason({
         playerName: currentAccount()?.name ?? this.config.driverName,
         aiCount: this.settings.aiCount,
         aiDifficulty: this.settings.aiDifficulty,
         carClass: this.config.carClass,
+        rounds: this.draftRoundList(),
+        laps: this.draftLaps,
+        points: this.draftPoints,
       });
+      this.champDraftReady = false;
+      this.editingChampSeason = false;
     }
     return season;
   }
 
-  /** Championship rounds run on the calendar circuit, not the library pick. */
+  /** Championship rounds run on the chosen calendar circuit, not the library pick. */
   private syncChampionshipTrack(): void {
     if (this.mode !== 'championship') return;
     const season = loadChampionshipSeason();
-    const round =
-      season && season.nextRound < season.rounds.length ? season.rounds[season.nextRound] : CHAMPIONSHIP_CALENDAR[0];
+    let round: ChampionshipRound | undefined;
+    if (season && season.nextRound < season.rounds.length) {
+      round = season.rounds[season.nextRound];
+    } else {
+      if (!this.champDraftReady) this.resetChampDraft();
+      const firstId = this.draftRounds[0];
+      const feature = firstId ? this.library.catalog.features.find((f) => f.id === firstId) : undefined;
+      if (feature) round = { trackId: feature.id, trackName: feature.name };
+    }
+    if (!round) round = CHAMPIONSHIP_CALENDAR[0];
     if (!round || this.library.selected.id === round.trackId) return;
-    const feature = this.library.catalog.features.find((f) => f.id === round.trackId);
+    const feature = this.library.catalog.features.find((f) => f.id === round!.trackId);
     if (feature) this.library.select(feature);
   }
 
@@ -522,61 +658,226 @@ export class RaceSetupUI {
     if (!panel) return;
     if (this.mode !== 'championship') {
       panel.classList.add('hidden');
+      panel.onclick = null;
+      panel.onchange = null;
+      panel.oninput = null;
       return;
     }
     panel.classList.remove('hidden');
-    const season = loadChampionshipSeason();
-    const complete = season ? season.nextRound >= season.rounds.length : false;
-    const calendar = season?.rounds ?? CHAMPIONSHIP_CALENDAR;
-    const nextIndex = season ? (complete ? -1 : season.nextRound) : 0;
+    const saved = loadChampionshipSeason();
+    const active = saved && saved.nextRound < saved.rounds.length ? saved : null;
+    const showBuilder = !active || this.editingChampSeason;
+    if (showBuilder) {
+      if (!this.champDraftReady) this.resetChampDraft();
+      this.renderChampBuilder(panel, this.editingChampSeason ? active : null);
+      return;
+    }
+    this.renderChampSeason(panel, active!);
+  }
+
+  /** The new-season builder: pick rounds, laps and points, then save. */
+  private renderChampBuilder(panel: HTMLElement, editing: ChampionshipSeason | null): void {
+    const circuits = this.championshipCircuits();
+    const selected = new Set(this.draftRounds);
+    const roundsHtml = circuits
+      .map(
+        (feature) => `<label class="champ-round-option${selected.has(feature.id) ? ' on' : ''}">
+          <input type="checkbox" value="${escapeText(feature.id)}"${selected.has(feature.id) ? ' checked' : ''} />
+          <span>${escapeText(feature.name.toUpperCase())}</span>
+          <small>${escapeText(feature.location.toUpperCase())}</small>
+        </label>`,
+      )
+      .join('');
+    const presets = CHAMPIONSHIP_POINT_PRESETS.map(
+      (preset) => `<button type="button" class="champ-preset" data-points="${preset.points.join(',')}">${preset.label}</button>`,
+    ).join('');
+    panel.innerHTML = `
+      <div class="champ-head"><b>${editing ? 'EDIT CHAMPIONSHIP SEASON' : 'NEW CHAMPIONSHIP SEASON'}</b><small>CHOOSE THE ROUNDS, LAPS AND POINTS · THEN SAVE</small></div>
+      <div class="champ-builder">
+        <div class="champ-field">
+          <div class="champ-label"><span>ROUNDS</span><small id="champ-round-count">${this.draftRounds.length} SELECTED</small></div>
+          <div class="champ-quick">
+            <button type="button" id="champ-default">DEFAULT 8</button>
+            <button type="button" id="champ-all">ALL ${circuits.length}</button>
+          </div>
+          <div class="champ-rounds" id="champ-rounds">${roundsHtml}</div>
+        </div>
+        <div class="champ-grid">
+          <div class="champ-field">
+            <div class="champ-label"><span>LAPS PER ROUND</span><small>1 TO ${MAX_CHAMPIONSHIP_LAPS}</small></div>
+            <input id="champ-laps" class="champ-input" type="number" min="${MIN_CHAMPIONSHIP_LAPS}" max="${MAX_CHAMPIONSHIP_LAPS}" step="1" value="${this.draftLaps}" />
+          </div>
+          <div class="champ-field">
+            <div class="champ-label"><span>POINTS BY FINISH</span><small id="champ-points-note">${escapeText(pointsSummary(this.draftPoints))}</small></div>
+            <div class="champ-presets">${presets}</div>
+            <input id="champ-points" class="champ-input" type="text" inputmode="numeric" value="${this.draftPoints.join(', ')}" placeholder="25, 18, 15, 12, 10" />
+          </div>
+        </div>
+        <div class="champ-error" id="champ-error">${escapeText(this.draftError)}</div>
+        <div class="champ-actions">
+          ${editing ? '<button id="champ-cancel" class="btn-ghost small" type="button">CANCEL</button>' : ''}
+          <button id="champ-save" class="btn-primary small" type="button">SAVE SEASON</button>
+        </div>
+      </div>`;
+    const errorEl = panel.querySelector<HTMLElement>('#champ-error');
+    const showError = (text: string): void => {
+      this.draftError = text;
+      if (errorEl) errorEl.textContent = text;
+    };
+    const syncRoundState = (): void => {
+      const boxes = [...panel.querySelectorAll<HTMLInputElement>('#champ-rounds input')];
+      this.draftRounds = boxes.filter((box) => box.checked).map((box) => box.value);
+      for (const box of boxes) box.closest('.champ-round-option')?.classList.toggle('on', box.checked);
+      const count = panel.querySelector<HTMLElement>('#champ-round-count');
+      if (count) count.textContent = `${this.draftRounds.length} SELECTED`;
+      showError('');
+    };
+    panel.onchange = (event) => {
+      const target = event.target as HTMLElement;
+      if (target.closest('#champ-rounds')) syncRoundState();
+      if (target.id === 'champ-laps') {
+        const value = Number((target as HTMLInputElement).value);
+        this.draftLaps = Number.isFinite(value) ? Math.round(value) : this.draftLaps;
+        showError('');
+      }
+    };
+    panel.oninput = (event) => {
+      const target = event.target as HTMLInputElement;
+      if (target.id === 'champ-laps') {
+        const value = Number(target.value);
+        if (Number.isFinite(value)) this.draftLaps = Math.round(value);
+      } else if (target.id === 'champ-points') {
+        const parsed = parsePointsInput(target.value);
+        if (parsed) this.draftPoints = parsed;
+        const note = panel.querySelector<HTMLElement>('#champ-points-note');
+        if (note) note.textContent = parsed ? pointsSummary(parsed) : 'WHOLE NUMBERS · ONE SCORE PER PLACE';
+      }
+    };
+    panel.onclick = (event) => {
+      const target = (event.target as HTMLElement).closest<HTMLElement>('button');
+      if (!target) return;
+      if (target.id === 'champ-default' || target.id === 'champ-all') {
+        const ids = new Set(target.id === 'champ-all' ? circuits.map((f) => f.id) : CHAMPIONSHIP_CALENDAR.map((r) => r.trackId));
+        for (const box of panel.querySelectorAll<HTMLInputElement>('#champ-rounds input')) box.checked = ids.has(box.value);
+        syncRoundState();
+        return;
+      }
+      if (target.classList.contains('champ-preset')) {
+        const points = (target.dataset.points ?? '').split(',').map((v) => Number(v)).filter((n) => Number.isFinite(n) && n >= 0);
+        const clean = cleanPoints(points);
+        if (!clean) return;
+        this.draftPoints = clean;
+        const input = panel.querySelector<HTMLInputElement>('#champ-points');
+        if (input) input.value = clean.join(', ');
+        const note = panel.querySelector<HTMLElement>('#champ-points-note');
+        if (note) note.textContent = pointsSummary(clean);
+        showError('');
+        return;
+      }
+      if (target.id === 'champ-cancel') {
+        this.champDraftReady = false;
+        this.editingChampSeason = false;
+        this.draftError = '';
+        this.refreshChampionshipPanel();
+        this.syncChampLaps();
+        this.syncChampionshipTrack();
+        return;
+      }
+      if (target.id === 'champ-save') {
+        const rounds = this.draftRoundList();
+        if (rounds.length === 0) {
+          showError('Pick at least one round for the season.');
+          return;
+        }
+        const lapsValue = Number(panel.querySelector<HTMLInputElement>('#champ-laps')?.value);
+        if (!Number.isFinite(lapsValue) || lapsValue < MIN_CHAMPIONSHIP_LAPS || lapsValue > MAX_CHAMPIONSHIP_LAPS) {
+          showError(`Laps per round must be a whole number from ${MIN_CHAMPIONSHIP_LAPS} to ${MAX_CHAMPIONSHIP_LAPS}.`);
+          return;
+        }
+        const points = parsePointsInput(panel.querySelector<HTMLInputElement>('#champ-points')?.value ?? '');
+        if (!points) {
+          showError('Points must be whole numbers, for example 25, 18, 15, 12, 10.');
+          return;
+        }
+        const previous = loadChampionshipSeason();
+        const roster = editing ?? (previous && previous.nextRound === 0 ? previous : null);
+        createChampionshipSeason({
+          playerName: roster ? (roster.drivers.find((driver) => driver.isPlayer)?.name ?? currentAccount()?.name ?? this.config.driverName) : (currentAccount()?.name ?? this.config.driverName),
+          aiCount: roster ? roster.aiCount : this.settings.aiCount,
+          aiDifficulty: roster ? roster.aiDifficulty : this.settings.aiDifficulty,
+          carClass: roster ? roster.carClass : this.config.carClass,
+          rounds,
+          laps: Math.round(lapsValue),
+          points,
+        });
+        this.champDraftReady = false;
+        this.editingChampSeason = false;
+        this.draftError = '';
+        this.refreshChampionshipPanel();
+        this.syncChampLaps();
+        this.refreshSummary();
+        this.updateTabLabels();
+        this.syncChampionshipTrack();
+      }
+    };
+  }
+
+  /** An active season: calendar, standings and the rounds/laps/points it was saved with. */
+  private renderChampSeason(panel: HTMLElement, season: ChampionshipSeason): void {
+    const calendar = season.rounds;
+    const complete = season.nextRound >= season.rounds.length;
+    const nextIndex = complete ? -1 : season.nextRound;
     const roundName = (id: string, fallback: string): string =>
       this.library.catalog.features.find((f) => f.id === id)?.name ?? fallback;
     const roundsHtml = calendar
       .map((round, i) => {
-        const cls = i < (season?.nextRound ?? 0) ? 'done' : i === nextIndex ? 'next' : '';
+        const cls = i < season.nextRound ? 'done' : i === nextIndex ? 'next' : '';
         return `<span class="champ-round ${cls}">R${i + 1} · ${escapeText(roundName(round.trackId, round.trackName).toUpperCase())}</span>`;
       })
       .join('');
-    let body = '';
     let status: string;
-    if (!season) {
-      status = `NEW SEASON · ${calendar.length} ROUNDS · FIRST RACE: ${roundName(calendar[0].trackId, calendar[0].trackName).toUpperCase()}`;
-    } else if (complete) {
+    if (complete) {
       const leader = championshipStandings(season)[0];
       status = `SEASON COMPLETE · CHAMPION: ${leader.tag} · ${leader.name.toUpperCase()} · PRESS START FOR A NEW SEASON`;
-      body = `<div class="champ-standings">${championshipStandings(season)
-        .map(
-          (d) =>
-            `<div class="result-stat-row champ-row${d.isPlayer ? ' player' : ''}"><span>${d.position}. ${escapeText(d.tag)} · ${escapeText(d.name)}</span><b>${d.points} PTS</b></div>`,
-        )
-        .join('')}</div>`;
     } else {
       const nextRound = calendar[season.nextRound];
       status = `ROUND ${season.nextRound + 1} OF ${season.rounds.length} · NEXT: ${roundName(nextRound.trackId, nextRound.trackName).toUpperCase()}`;
-      body = `<div class="champ-standings">${championshipStandings(season)
-        .map(
-          (d) =>
-            `<div class="result-stat-row champ-row${d.isPlayer ? ' player' : ''}"><span>${d.position}. ${escapeText(d.tag)} · ${escapeText(d.name)}</span><b>${d.points} PTS</b></div>`,
-        )
-        .join('')}</div>`;
     }
+    const body = `<div class="champ-standings">${championshipStandings(season)
+      .map(
+        (d) =>
+          `<div class="result-stat-row champ-row${d.isPlayer ? ' player' : ''}"><span>${d.position}. ${escapeText(d.tag)} · ${escapeText(d.name)}</span><b>${d.points} PTS</b></div>`,
+      )
+      .join('')}</div>`;
+    const points = season.points.map((p, i) => `${i + 1}:${p}`).join(' ');
     panel.innerHTML = `
-      <div class="champ-head"><b>CHAMPIONSHIP SEASON</b><small>${calendar.length} ROUNDS · POINTS 25-18-15-12-10-8-6-4-2-1</small></div>
+      <div class="champ-head"><b>CHAMPIONSHIP SEASON</b><small>${calendar.length} ROUND${calendar.length === 1 ? '' : 'S'} · ${season.laps} LAP${season.laps === 1 ? '' : 'S'} · POINTS ${escapeText(points)}</small></div>
       <div class="champ-status">${escapeText(status)}</div>
       <div class="champ-calendar">${roundsHtml}</div>
       ${body}
-      ${season ? '<div class="champ-actions"><button id="champ-reset" class="btn-ghost small" type="button">NEW SEASON</button></div>' : ''}
+      <div class="champ-actions">
+        ${season.nextRound === 0 ? '<button id="champ-edit" class="btn-ghost small" type="button">EDIT SETUP</button>' : ''}
+        <button id="champ-reset" class="btn-ghost small" type="button">NEW SEASON</button>
+      </div>
     `;
-    const reset = panel.querySelector<HTMLButtonElement>('#champ-reset');
-    if (reset) {
-      reset.onclick = () => {
-        resetChampionshipSeason();
+    panel.onclick = (event) => {
+      const target = (event.target as HTMLElement).closest<HTMLElement>('button');
+      if (!target) return;
+      if (target.id === 'champ-edit') {
+        this.loadChampDraftFromSeason(season);
         this.refreshChampionshipPanel();
+        return;
+      }
+      if (target.id === 'champ-reset') {
+        resetChampionshipSeason();
+        this.resetChampDraft();
+        this.refreshChampionshipPanel();
+        this.syncChampLaps();
         this.refreshSummary();
         this.updateTabLabels();
-        if (this.mode === 'championship') this.syncChampionshipTrack();
-      };
-    }
+        this.syncChampionshipTrack();
+      }
+    };
   }
 
   private updateSetting<K extends keyof RaceSettings>(key: K, value: RaceSettings[K]): void {
@@ -605,6 +906,7 @@ export class RaceSetupUI {
     element('race-lap-value').textContent = `${this.laps} LAPS`;
     element<HTMLInputElement>('race-laps').value = String(this.laps);
     this.refreshTrack(this.library.selected);
+    if (this.mode === 'championship') this.syncChampLaps();
     this.refreshSummary();
     this.updateTabLabels();
   }
@@ -671,6 +973,15 @@ export class RaceSetupUI {
     const spec = CAR_CLASSES[this.config.carClass];
     const settings = this.settings;
     const rally = this.isRally;
+    const champActive = this.activeChampSeason();
+    const champRounds = champActive
+      ? champActive.rounds.length
+      : this.champDraftReady
+        ? this.draftRoundList().length
+        : CHAMPIONSHIP_CALENDAR.length;
+    const champLaps = champActive ? champActive.laps : this.champDraftReady ? this.draftLaps : this.laps;
+    const champPoints = champActive ? champActive.points : this.draftPoints;
+    const champDriverCount = champActive ? champActive.drivers.length - 1 : settings.aiCount;
     element('race-summary-type').textContent = rally
       ? 'STAGE RUN'
       : this.mode === 'championship'
@@ -682,18 +993,22 @@ export class RaceSetupUI {
     element('race-summary-track').textContent = this.library.selected.name.toUpperCase();
     element('race-summary-conditions').textContent = rally
       ? `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · STAGE SOLO`
-      : `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · ${settings.aiCount === 0 ? 'SOLO' : `${settings.aiCount} AI`}`;
+      : this.mode === 'championship'
+        ? `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · ${champDriverCount === 0 ? 'SOLO' : `${champDriverCount} AI`}`
+        : `${settings.weather.toUpperCase()} · ${settings.timeOfDay.toUpperCase()} · ${settings.aiCount === 0 ? 'SOLO' : `${settings.aiCount} AI`}`;
     element('race-summary-rules').textContent = rally
       ? 'STAGE TIME TRIAL · NO TRAFFIC · LIMITS OFF'
       : this.mode === 'championship'
-        ? `8 ROUNDS · ${AI_DIFFICULTY_LABELS[settings.aiDifficulty].toUpperCase()} · LIMITS ${settings.trackLimits.toUpperCase()}`
+        ? `${champRounds} ROUND${champRounds === 1 ? '' : 'S'} · ${AI_DIFFICULTY_LABELS[champActive ? champActive.aiDifficulty : settings.aiDifficulty].toUpperCase()} · POINTS ${champPoints[0] ?? 0}/${champPoints[1] ?? 0}/${champPoints[2] ?? 0}${champPoints.length > 3 ? '/…' : ''} · LIMITS ${settings.trackLimits.toUpperCase()}`
         : this.mode === 'weekend'
           ? `P ${settings.practiceMinutes === 0 ? 'SKIP' : `${settings.practiceMinutes} MIN`} · Q ${settings.qualifyingMinutes} MIN · LIMITS ${settings.trackLimits.toUpperCase()}`
           : `${AI_DIFFICULTY_LABELS[settings.aiDifficulty].toUpperCase()} · ${AI_AGGRESSION_LABELS[settings.aiAggression].toUpperCase()} AGGRO · LIMITS ${settings.trackLimits.toUpperCase()} · FLAGS ${settings.flags ? 'ON' : 'OFF'}`;
     element('race-summary-laps').textContent = rally
       ? 'STAGE RUN'
-      : this.mode === 'weekend'
-        ? `${this.laps} LAP GP`
-        : `${this.laps} LAPS`;
+      : this.mode === 'championship'
+        ? `${champLaps} LAP${champLaps === 1 ? '' : 'S'}`
+        : this.mode === 'weekend'
+          ? `${this.laps} LAP GP`
+          : `${this.laps} LAPS`;
   }
 }

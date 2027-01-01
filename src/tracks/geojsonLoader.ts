@@ -2,30 +2,10 @@ import type { LonLat, TrackCatalog, TrackFeature } from './types';
 
 export const TRACK_GEOJSON_URL = '../../assets/tracks/circuits.geojson';
 
-/**
- * The game ships ten Formula 1 circuits. The source dataset also carries F1
- * history, ovals and rally stages; those tracks were built from outlines that
- * cannot support the same barrier, pit and kerb treatment, so the catalog is
- * filtered here rather than exposing half-finished layouts in the library.
- */
-export const F1_TRACK_IDS = [
-  'it-1922', // Monza
-  'mc-1929', // Monaco
-  'be-1925', // Spa-Francorchamps
-  'gb-1948', // Silverstone
-  'jp-1962', // Suzuka
-  'br-1940', // Interlagos
-  'at-1969', // Red Bull Ring
-  'nl-1948', // Zandvoort
-  'sg-2008', // Marina Bay
-  'us-2012', // Circuit of the Americas
-] as const;
-
-const F1_TRACK_SET = new Set<string>(F1_TRACK_IDS);
-
-function orderF1(features: TrackFeature[]): TrackFeature[] {
-  const order = new Map<string, number>(F1_TRACK_IDS.map((id, index) => [id, index]));
-  return features.sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+/** Roads first (A to Z), then the two gravel rally stages. */
+function orderCatalog(features: TrackFeature[]): TrackFeature[] {
+  const rank = (f: TrackFeature) => (f.id.startsWith('rally-') ? 1 : 0);
+  return features.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 /**
  * Real circuit centre lines assembled from OpenStreetMap `highway=raceway`
@@ -232,18 +212,19 @@ export async function loadTrackCatalog(): Promise<TrackCatalog> {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = (await res.json()) as RawGeoJSON;
     if (!json || !Array.isArray(json.features)) throw new Error('Malformed FeatureCollection');
-    const features = orderF1(
-      json.features
-        .map(normalizeFeature)
-        .filter((f): f is TrackFeature => f !== null)
-        .filter((f) => F1_TRACK_SET.has(f.id)),
-    );
-    if (features.length < 8) throw new Error('Too few Formula 1 circuits');
-    catalog = { features, source: TRACK_GEOJSON_URL, fallback: false };
+    const features = json.features
+      .map(normalizeFeature)
+      .filter((f): f is TrackFeature => f !== null);
+    if (!features.some((f) => f.id === 'in-2011')) features.push(buildBuddh());
+    for (const stage of RALLY_STAGES) {
+      if (!features.some((f) => f.id === stage.id)) features.push(buildRallyStage(stage));
+    }
+    if (features.length < 30) throw new Error('Too few circuits in the GeoJSON');
+    catalog = { features: orderCatalog(features), source: TRACK_GEOJSON_URL, fallback: false };
   } catch (err) {
     console.warn('[tracks] GeoJSON unavailable, using embedded fallback:', err);
-    const features: TrackFeature[] = orderF1(
-      FALLBACK.filter((f) => F1_TRACK_SET.has(f.id)).map((f) => ({
+    const features: TrackFeature[] = [
+      ...FALLBACK.map((f) => ({
         id: f.id,
         name: f.name,
         location: f.location,
@@ -251,9 +232,12 @@ export async function loadTrackCatalog(): Promise<TrackCatalog> {
         length: f.length,
         coordinates: metersToLonLat(f.shape, 9.28, 45.62),
       })),
-    );
-    catalog = { features, source: 'embedded fallback', fallback: true };
+      buildBuddh(),
+      ...RALLY_STAGES.map(buildRallyStage),
+    ];
+    catalog = { features: orderCatalog(features), source: 'embedded fallback', fallback: true };
   }
+  await applyOsmGeometry(catalog);
   cachedCatalog = catalog;
   return catalog;
 }
@@ -340,7 +324,6 @@ function pathSlice(pts: PreviewPoint[], cumulative: number[], from: number, to: 
   const out: PreviewPoint[] = [];
   const n = pts.length;
   const total = cumulative[n];
-  const step = total / n;
   const at = (d: number): PreviewPoint => {
     const wrapped = ((d % total) + total) % total;
     let i = 0;
@@ -351,11 +334,10 @@ function pathSlice(pts: PreviewPoint[], cumulative: number[], from: number, to: 
     const b = pts[(i + 1) % n];
     return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
   };
-  for (let i = 0; i <= n; i++) {
-    const d = i * step;
-    if (d >= from && d <= to) out.push(pts[i % n]);
+  out.push(at(from));
+  for (let i = 1; i < n; i++) {
+    if (cumulative[i] > from && cumulative[i] < to) out.push(pts[i]);
   }
-  out.unshift(at(from));
   out.push(at(to));
   return out.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
 }
@@ -391,10 +373,12 @@ export function createTrackPreviewSvg(feature: TrackFeature, width = 260, height
     mappedTotal += Math.hypot(b.x - a.x, b.y - a.y);
     mappedCumulative.push(mappedTotal);
   }
+  // Sectors are equal thirds of the lap distance, matching the track samples.
+  const third = mappedTotal / 3;
   const sectors: Array<[string, number, number]> = [
-    ['#e10600', 0, mappedCumulative[Math.floor(mapped.length / 3)]],
-    ['#ffd400', mappedCumulative[Math.floor(mapped.length / 3)], mappedCumulative[Math.floor((mapped.length * 2) / 3)]],
-    ['#19d3ff', mappedCumulative[Math.floor((mapped.length * 2) / 3)], mappedTotal],
+    ['#e10600', 0, third],
+    ['#ffd400', third, third * 2],
+    ['#19d3ff', third * 2, mappedTotal],
   ];
   const body = sectors
     .map(([color, a, b], idx) => {

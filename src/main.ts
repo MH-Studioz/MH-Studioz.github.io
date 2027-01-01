@@ -18,7 +18,7 @@ import { RaceSession } from './game/raceSession';
 import { currentAccount, type DriverAccount } from './account/account';
 import { difficultyForRace, type RaceSelection } from './app/raceOptions';
 import type { PartyRaceConfig } from './net/party';
-import { createChampionshipSeason, loadChampionshipSeason } from './account/championship';
+import { loadChampionshipSeason, resetChampionshipSeason } from './account/championship';
 
 declare global {
   interface Window {
@@ -302,9 +302,10 @@ async function bootApp(): Promise<void> {
     if (session) return;
     const feature = catalog.features.find((f) => f.id === selection.featureId) ?? library.selected;
     const settings = { ...selection.settings };
-    const champ = selection.mode === 'championship' ? loadChampionshipSeason() : null;
-    if (champ && champ.nextRound < champ.rounds.length) {
-      // The season roster is fixed at creation: use its grid size and difficulty.
+    const champRaw = selection.mode === 'championship' ? loadChampionshipSeason() : null;
+    const champ = champRaw && champRaw.nextRound < champRaw.rounds.length ? champRaw : null;
+    if (champ) {
+      // The season roster is fixed at creation: use its grid size, difficulty and laps.
       settings.aiCount = Math.max(0, champ.drivers.length - 1);
       settings.aiDifficulty = champ.aiDifficulty;
     }
@@ -335,7 +336,7 @@ async function bootApp(): Promise<void> {
         playerConfig,
         difficulty: difficultyForRace(settings),
         mode: stage ? 'timetrial' : selection.mode,
-        laps: stage ? 1 : selection.laps,
+        laps: stage ? 1 : champ ? champ.laps : selection.laps,
         aiCount: stage ? 0 : settings.aiCount,
         partySize: selection.mode === 'party' ? partyGrid?.size : undefined,
         partyIndex: selection.mode === 'party' ? partyGrid?.index : undefined,
@@ -347,7 +348,7 @@ async function bootApp(): Promise<void> {
         practiceMinutes: settings.practiceMinutes,
         qualifyingMinutes: settings.qualifyingMinutes,
         championship:
-          selection.mode === 'championship' && champ && champ.nextRound < champ.rounds.length
+          selection.mode === 'championship' && champ
             ? { round: champ.nextRound, rounds: champ.rounds.length }
             : undefined,
         party:
@@ -432,15 +433,14 @@ async function bootApp(): Promise<void> {
     partyMembers = [];
     partySelfId = '';
     pendingPartyStart = 0;
-    let season = loadChampionshipSeason();
+    const season = loadChampionshipSeason();
     if (!season || season.nextRound >= season.rounds.length) {
-      const config = loadCarConfig();
-      season = createChampionshipSeason({
-        playerName: account?.name ?? config.driverName,
-        aiCount: selection.settings.aiCount,
-        aiDifficulty: selection.settings.aiDifficulty,
-        carClass: config.carClass,
-      });
+      // Season over: open the championship builder so the next season can be customised.
+      resetChampionshipSeason();
+      raceSetup.open();
+      raceSetup.buildNewChampionship();
+      setScreen('race');
+      return;
     }
     const next = season;
     const round = next.rounds[Math.min(next.nextRound, next.rounds.length - 1)];
@@ -450,6 +450,7 @@ async function bootApp(): Promise<void> {
       ...selection,
       mode: 'championship',
       featureId: feature.id,
+      laps: next.laps,
       settings: {
         ...selection.settings,
         aiCount: Math.max(0, next.drivers.length - 1),

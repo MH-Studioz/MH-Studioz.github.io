@@ -1263,6 +1263,27 @@ input[type="range"] {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
+.hud-sectors {
+  border-left-color: var(--line-strong);
+  font-family: var(--font);
+  font-weight: 700;
+}
+
+.hs em {
+  font-family: var(--font);
+  letter-spacing: 0.1em;
+}
+
+.tt-record-sectors {
+  display: block;
+  min-height: 12px;
+  margin-top: 3px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .minimap-panel {
   border-radius: 0;
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%);
