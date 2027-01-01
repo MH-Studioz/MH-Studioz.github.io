@@ -12,6 +12,8 @@ import type { SparkSystem } from './sparks';
  * the pipe, curl up with buoyancy and break into torn licks at the tip.
  */
 const MAX_FLAMES = 720;
+/** Lower particle cap for coarse-pointer devices. */
+const LOW_FLAMES = 300;
 
 interface Flame {
   life: number;
@@ -86,12 +88,12 @@ const FLAME_FRAGMENT = `
   float fbm(vec2 p) {
     float sum = 0.0;
     float amp = 0.5;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < __OCTAVES__; i++) {
       sum += valueNoise(p) * amp;
       p = p * 2.03 + vec2(11.7, 7.3);
       amp *= 0.5;
     }
-    return sum / 0.875;
+    return sum / __NORM__;
   }
 
   void main() {
@@ -160,6 +162,8 @@ export class FlameSystem {
   private readonly flames: Flame[] = [];
   private readonly states: FlameCarState[] = [];
   private readonly flashLight: THREE.PointLight;
+  private capacity: number;
+  private lowDetail: boolean;
   private cursor = 0;
   private time = 0;
   private flash = 0;
@@ -169,8 +173,10 @@ export class FlameSystem {
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
 
-  constructor() {
+  constructor(lowDetail = false) {
     this.object.name = 'exhaust-fire';
+    this.lowDetail = lowDetail;
+    this.capacity = lowDetail ? LOW_FLAMES : MAX_FLAMES;
     this.positions = new Float32Array(MAX_FLAMES * 4 * 3);
     this.uvs = new Float32Array(MAX_FLAMES * 4 * 2);
     this.seeds = new Float32Array(MAX_FLAMES * 4);
@@ -205,10 +211,13 @@ export class FlameSystem {
     }
     this.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     this.geometry.setDrawRange(0, 0);
+    const fragmentShader = FLAME_FRAGMENT
+      .replace('__OCTAVES__', lowDetail ? '2' : '3')
+      .replace('__NORM__', lowDetail ? '0.75' : '0.875');
     this.material = new THREE.ShaderMaterial({
       uniforms: { uTime: { value: 0 } },
       vertexShader: FLAME_VERTEX,
-      fragmentShader: FLAME_FRAGMENT,
+      fragmentShader,
       transparent: true,
       depthWrite: false,
       depthTest: true,
@@ -343,7 +352,9 @@ export class FlameSystem {
           const load = car.throttle * (0.2 + 0.8 * rpmHeat);
           const ers =
             spec.ers && car.ers > 0.01 && car.throttle > 0.65 && car.speed > 16 ? 1 : 0;
-          const rate = (5 + 28 * load) * (0.8 + 0.35 * ers);
+          // Far AI jets are tiny on a phone, so slow them down there.
+          const jetScale = this.lowDetail && i !== playerIndex && cameraDistance > 45 ? 0.45 : 1;
+          const rate = (5 + 28 * load) * (0.8 + 0.35 * ers) * jetScale;
           for (let e = 0; e < outletCount; e++) {
             st.jetAcc[e] += rate * step;
             let made = 0;
@@ -454,7 +465,9 @@ export class FlameSystem {
         1.8,
       );
 
-      const count = Math.max(2, Math.round(2 + strength * 4));
+      const count = this.lowDetail && carIndex !== playerIndex
+        ? Math.max(1, Math.round(1 + strength * 2.5))
+        : Math.max(2, Math.round(2 + strength * 4));
       for (let k = 0; k < count; k++) {
         const spread = (Math.random() - 0.5) * (0.38 + 0.25 * strength);
         const ddx = dir.x + rx * spread + (Math.random() - 0.5) * 0.2;
@@ -496,7 +509,7 @@ export class FlameSystem {
         Math.round(2 + strength * 3),
         0.8 + 0.4 * scale,
       );
-      if (Math.random() < 0.75 || strength > 0.6) {
+      if ((!this.lowDetail || carIndex === playerIndex) && (Math.random() < 0.75 || strength > 0.6)) {
         smoke.exhaustPuff(
           posX + dir.x * 0.15,
           posY + 0.05,
@@ -534,17 +547,17 @@ export class FlameSystem {
     buoyancy: number,
   ): void {
     let flame: Flame;
-    if (this.flames.length < MAX_FLAMES) {
+    if (this.flames.length < this.capacity) {
       flame = {
         life: 0, maxLife: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
         width: 0.1, length: 0.4, heat: 0.5, alpha: 0.6, seed: 0, drag: 3, buoyancy: 2,
       };
       this.flames.push(flame);
     } else {
-      flame = this.flames[this.cursor % MAX_FLAMES];
-      this.cursor = (this.cursor + 1) % MAX_FLAMES;
+      flame = this.flames[this.cursor % this.capacity];
+      this.cursor = (this.cursor + 1) % this.capacity;
       for (let n = 0; n < 40; n++) {
-        const candidate = this.flames[(this.cursor + n) % MAX_FLAMES];
+        const candidate = this.flames[(this.cursor + n) % this.capacity];
         if (candidate.life <= 0) {
           flame = candidate;
           break;
@@ -589,7 +602,7 @@ export class FlameSystem {
       const age = 1 - f.life / f.maxLife;
       const fade = Math.min(1, age / 0.1) * Math.pow(1 - age, 1.15);
       if (fade <= 0.002) continue;
-      if (quads >= MAX_FLAMES) break;
+      if (quads >= this.capacity) break;
 
       // Streamer axis: along the flame's own motion, lifted slightly so the
       // tip curls up as the gas slows.
@@ -671,6 +684,12 @@ export class FlameSystem {
     this.heatAttribute.needsUpdate = true;
     this.alphaAttribute.needsUpdate = true;
     this.geometry.setDrawRange(0, quads * 6);
+  }
+
+  /** Cut or restore flame detail when device or adaptive quality changes. */
+  setLowDetail(low: boolean): void {
+    this.lowDetail = low;
+    this.capacity = low ? LOW_FLAMES : MAX_FLAMES;
   }
 
   clear(): void {

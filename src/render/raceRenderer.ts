@@ -178,9 +178,10 @@ export class RaceRenderer {
   private readonly lensPass: ShaderPass;
   private readonly smoke: SmokeSystem;
   private readonly sparks = new SparkSystem();
-  private readonly flames = new FlameSystem();
+  private readonly flames: FlameSystem;
   private crowdUniforms: { uTime: { value: number }; uExcite: { value: number } } | null = null;
   private crowdCenters: THREE.Vector3[] = [];
+  private crowdArms: THREE.InstancedMesh | null = null;
   private crowdExcite = 0.35;
   private windFlags: THREE.MeshStandardMaterial[] = [];
   private windTime = 0;
@@ -208,6 +209,7 @@ export class RaceRenderer {
     // racing frame is judged on input latency, not on a retina-sharp HUD.
     const coarsePointer = globalThis.matchMedia?.('(pointer: coarse)').matches ?? false;
     this.coarsePointer = coarsePointer;
+    this.flames = new FlameSystem(coarsePointer);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, coarsePointer ? 1 : 1.35));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -241,19 +243,21 @@ export class RaceRenderer {
 
     this.wetWeather = weather === 'wet';
     this.smoke = new SmokeSystem(this.wetWeather);
-    const environment = buildEnvironment(track, weather === 'wet');
+    const environment = buildEnvironment(track, weather === 'wet', coarsePointer);
     const envData = environment.userData as {
       rain?: THREE.LineSegments;
       sunPosition?: THREE.Vector3;
       skyMaterial?: THREE.ShaderMaterial;
       crowdUniforms?: { uTime: { value: number }; uExcite: { value: number } };
       crowdCenters?: THREE.Vector3[];
+      crowdArms?: THREE.InstancedMesh | null;
     };
     this.rain = envData.rain ?? null;
     this.sunPosition = envData.sunPosition ?? null;
     this.skyMaterial = envData.skyMaterial ?? null;
     this.crowdUniforms = envData.crowdUniforms ?? null;
     this.crowdCenters = envData.crowdCenters ?? [];
+    this.crowdArms = envData.crowdArms ?? null;
     this.applySkyQuality();
     const fog = (environment.userData as { fog?: THREE.Fog }).fog;
     if (fog) this.scene.fog = fog;
@@ -621,17 +625,23 @@ export class RaceRenderer {
     this.qualityTimer = 0;
     this.frameTime = 0;
     this.frameSamples = 0;
-    const native = Math.min(window.devicePixelRatio || 1, 1.35);
+    // Phones stay at pixel ratio 1; recovering quality must not push them to
+    // the sharper desktop cap and undo the coarse-pointer saving.
+    const native = Math.min(window.devicePixelRatio || 1, this.coarsePointer ? 1 : 1.35);
     if (avg > 0.026 && !this.qualityLow) {
       this.qualityLow = true;
       this.renderer.setPixelRatio(1);
       this.syncComposerSize();
       this.applySkyQuality();
+      if (this.crowdArms) this.crowdArms.visible = false;
+      this.flames.setLowDetail(true);
     } else if (avg < 0.019 && this.qualityLow) {
       this.qualityLow = false;
       this.renderer.setPixelRatio(native);
       this.syncComposerSize();
       this.applySkyQuality();
+      if (this.crowdArms) this.crowdArms.visible = true;
+      this.flames.setLowDetail(this.coarsePointer);
     }
   }
 

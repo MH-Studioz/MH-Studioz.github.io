@@ -383,14 +383,14 @@ function crowdMaterial(uniforms: CrowdUniforms, role: string, vertexColors = fal
 }
 
 /** Low-poly spectator parts: torso, head with hair, and a pair of raised arms. */
-function buildCrowdGeometry(): { torso: THREE.BufferGeometry; head: THREE.BufferGeometry; arms: THREE.BufferGeometry } {
-  const torso = new THREE.CapsuleGeometry(0.155, 0.2, 1, 5);
+function buildCrowdGeometry(lowDetail = false): { torso: THREE.BufferGeometry; head: THREE.BufferGeometry; arms: THREE.BufferGeometry } {
+  const torso = new THREE.CapsuleGeometry(0.155, 0.2, 1, lowDetail ? 4 : 5);
   torso.scale(1.12, 0.86, 0.74);
   torso.translate(0, 0.29, 0);
 
-  const head = new THREE.SphereGeometry(0.105, 6, 4);
+  const head = new THREE.SphereGeometry(0.105, lowDetail ? 5 : 6, lowDetail ? 3 : 4);
   head.translate(0, 0.61, 0);
-  const hair = new THREE.SphereGeometry(0.112, 6, 2, 0, Math.PI * 2, 0, 1.45);
+  const hair = new THREE.SphereGeometry(0.112, lowDetail ? 5 : 6, 2, 0, Math.PI * 2, 0, 1.45);
   hair.translate(0, 0.62, 0);
   const white = new Float32Array(head.attributes.position.count * 3).fill(1);
   head.setAttribute('color', new THREE.BufferAttribute(white, 3));
@@ -419,8 +419,8 @@ function addColoredInstances(
   material: THREE.Material,
   transforms: THREE.Matrix4[],
   colors: THREE.Color[],
-): void {
-  if (transforms.length === 0) return;
+): THREE.InstancedMesh | null {
+  if (transforms.length === 0) return null;
   const mesh = new THREE.InstancedMesh(geometry, material, transforms.length);
   for (let i = 0; i < transforms.length; i++) {
     mesh.setMatrixAt(i, transforms[i]);
@@ -430,6 +430,7 @@ function addColoredInstances(
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   mesh.receiveShadow = true;
   group.add(mesh);
+  return mesh;
 }
 
 interface StandSite {
@@ -470,8 +471,10 @@ function makeStandSignTexture(text: string): THREE.CanvasTexture {
  * Roofed grandstands around the lap, each with raked concrete terraces, seat
  * backs and a full field of low-poly spectators. The front row sits a little
  * beyond the barrier and the whole stand follows the curve of the wall.
+ * Coarse-pointer devices get a lighter crowd: fewer spectators, simpler parts
+ * and no wave arms, so phones keep their frame budget.
  */
-function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUniforms): THREE.Vector3[] {
+function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUniforms, lowDetail = false): THREE.Vector3[] {
   const samples = track.samples;
   const n = samples.length;
   const ds = track.length / n;
@@ -649,7 +652,9 @@ function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUni
     const { start, side } = site;
     const seatA = SEAT_COLORS[si % SEAT_COLORS.length];
     const seatB = SEAT_COLORS[(si + 2) % SEAT_COLORS.length];
-    const occupancy = site.main ? 0.93 : gravel ? 0.8 : 0.86;
+    const occupancy = lowDetail
+      ? site.main ? 0.72 : gravel ? 0.48 : 0.5
+      : site.main ? 0.93 : gravel ? 0.8 : 0.86;
     for (let k = 0; k < site.segments; k++) {
       const sample = samples[(start + k * segmentStep) % n];
       const yaw = Math.atan2(sample.tangent.x, sample.tangent.z);
@@ -708,7 +713,7 @@ function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUni
           torsoColors.push(shirt);
           headMatrices.push(dummy.matrix.clone());
           headColors.push(SKIN_COLORS[Math.floor(rng() * SKIN_COLORS.length)]);
-          if (rng() < 0.32) {
+          if (!lowDetail && rng() < 0.32) {
             armMatrices.push(dummy.matrix.clone());
             armColors.push(shirt);
           }
@@ -790,10 +795,11 @@ function addGrandstands(group: THREE.Group, track: TrackData, uniforms: CrowdUni
     addInstanced(group, unitBox, stripMat, lightMatrices);
   }
 
-  const crowd = buildCrowdGeometry();
+  const crowd = buildCrowdGeometry(lowDetail);
   addColoredInstances(group, crowd.torso, crowdMaterial(uniforms, 'body'), torsoMatrices, torsoColors);
   addColoredInstances(group, crowd.head, crowdMaterial(uniforms, 'head', true), headMatrices, headColors);
-  addColoredInstances(group, crowd.arms, crowdMaterial(uniforms, 'arms'), armMatrices, armColors);
+  const armsMesh = addColoredInstances(group, crowd.arms, crowdMaterial(uniforms, 'arms'), armMatrices, armColors);
+  if (armsMesh) (group.userData as { crowdArms?: THREE.InstancedMesh }).crowdArms = armsMesh;
   return centers;
 }
 
@@ -1057,7 +1063,7 @@ function addFloodlights(group: THREE.Group, track: TrackData): THREE.Group {
   return lights;
 }
 
-export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
+export function buildEnvironment(track: TrackData, wet = false, lowDetail = false): THREE.Group {
   const group = new THREE.Group();
   group.name = 'environment';
   const palette = paletteFor(track);
@@ -1167,7 +1173,7 @@ export function buildEnvironment(track: TrackData, wet = false): THREE.Group {
 
   addScenery(group, track, palette, (x, z) => terrain.heightAt(x, z));
   const crowdUniforms: CrowdUniforms = { uTime: { value: 0 }, uExcite: { value: 0.35 } };
-  const crowdCenters = addGrandstands(group, track, crowdUniforms);
+  const crowdCenters = addGrandstands(group, track, crowdUniforms, lowDetail);
   (group.userData as { crowdUniforms?: CrowdUniforms; crowdCenters?: THREE.Vector3[] }).crowdUniforms = crowdUniforms;
   (group.userData as { crowdUniforms?: CrowdUniforms; crowdCenters?: THREE.Vector3[] }).crowdCenters = crowdCenters;
 
